@@ -1,0 +1,7 @@
+dist/Payload/
+dist/*.tgz
+dist/*.ipa
+tools/mip
+tools/GS*
+tools/installd
+tools/*.asm
