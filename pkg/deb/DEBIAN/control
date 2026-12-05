@@ -1,0 +1,15 @@
+Package: com.pocketjs.pocketjsapp
+Name: PocketJS
+Version: @VERSION@
+Architecture: iphoneos-arm
+Description: PocketJS dashboard app (QuickJS + SolidJS 60fps UI, Rust core)
+ PocketJS is a standalone /Applications dashboard app for armv7s iOS devices
+ (iPad4 / iOS 10.3.3). It runs a QuickJS bundle with a SolidJS render effect,
+ pushes touch events into a ring buffer, and presents a 60fps shadow buffer via
+ CGImage on a background-queued layer. An optional Rust staticlib (pocketcore)
+ provides the arithmetic core behind the counter buttons.
+Maintainer: pocketjs-maintainer <pocketjs-noreply@invalid>
+Author: pocketjs-maintainer <pocketjs-noreply@invalid>
+Section: Utilities
+Depends: firmware (>= 10.0)
+Tag: compatible_min::ios10.0

@@ -1,0 +1,33 @@
+#!/bin/sh
+# postinst — PocketJS 安装后处理(2026-12-06)
+# 链条依据用户级 AGENTS.md「iPad4 部署三件套」+「覆盖部署增补」:
+#   未签名 exec 被 SIGKILL 无崩溃报告; cp 覆盖既有二进制必须重签(依赖 inode 状态)。
+#   deb 本身 = 新 inode + rename, 天然免疫, 这里重钉一遍属主/权限/签名 + uicache。
+set -e
+APPDIR=/Applications/PocketJS.app
+
+# 1) 权限三件套(与手动部署完全一致的终态)
+chmod 755 "$APPDIR/PocketJSApp"
+chown -R mobile:mobile "$APPDIR"
+chmod 755 "$APPDIR"
+chown root:wheel "$APPDIR" 2>/dev/null || chown root:admin "$APPDIR" 2>/dev/null || true
+[ -f /var/mobile/.pocketjs-app.js ] && chown mobile:mobile /var/mobile/.pocketjs-app.js
+
+# 2) 重签(必须带 ent.plist! 裸 ldid -S 会丢 entitlements 三件套 → 启动即 SIGKILL,
+#    2026-12-06 复现过一次; 设备上 06:27 版本就是这样救回来的)
+if command -v ldid >/dev/null 2>&1 && [ -f "$APPDIR/ent.plist" ]; then
+    ldid -S"$APPDIR/ent.plist" "$APPDIR/PocketJSApp"
+fi
+
+# 3) 前台残余进程先杀(避免升级后前台是旧镜像; killall 精确名不误伤)
+killall PocketJSApp >/dev/null 2>&1 || true
+
+# 4) uicache 刷新图标缓存。注意:此设备上 uicache 2026-12-06 实测必挂(无论 app 是否
+#    在跑), 安装流程不能被它挂死 —— timeout 兜底, 静默失败。
+if command -v timeout >/dev/null 2>&1; then
+    timeout 8 uicache >/dev/null 2>&1 || true
+else
+    uicache >/dev/null 2>&1 || true
+fi
+
+exit 0
