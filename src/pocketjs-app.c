@@ -71,6 +71,9 @@ extern void pocket_gradient(int n, unsigned char *out);
 static unsigned char *g_shadow;
 static long g_view_w = 1024, g_view_h = 768;   /* 点尺寸（横屏） */
 static unsigned long g_w = SHADOW_W, g_h = SHADOW_H, g_bpr = SHADOW_BPR;  /* 当前几何（随旋转变） */
+static long g_scale = 1;                        /* 点→像素倍率:1=half-res 默认(2026-12-06 实测
+                                                   27→59fps,present 25→5ms,布局零变化),
+                                                   旗标 .pjsapp-fullres 存在则强制 2(全分辨率) */
 static int g_rebuild;                           /* 旋转后请求重建 */
 static unsigned char *g_pbuf[2];                /* 呈现缓冲（CA 读，JS 不碰） */
 static int g_pcur;
@@ -426,8 +429,8 @@ static void tick_cb(id self, SEL _cmd, id timer) {
     (void)self; (void)_cmd; (void)timer;
     uint64_t t0 = now_us_();
     if (g_rebuild) {                          /* 旋转重建：清屏 + 置脏（缓冲按最大值预分配免 realloc） */
-        memset(g_shadow, 10, (size_t)SHADOW_H * SHADOW_BPR);
-        for (int i = 0; i < 2; i++) memset(g_pbuf[i], 10, (size_t)SHADOW_H * SHADOW_BPR);
+        memset(g_shadow, 10, (size_t)g_h * g_bpr);
+        for (int i = 0; i < 2; i++) memset(g_pbuf[i], 10, (size_t)g_h * g_bpr);
         g_rebuild = 0;
     }
     /* 帧转储旗标（自截屏回路） */
@@ -436,7 +439,8 @@ static void tick_cb(id self, SEL _cmd, id timer) {
         if (stat("/var/mobile/.pjsapp-dump", &dst) == 0) {
             unlink("/var/mobile/.pjsapp-dump");
             FILE *df = fopen("/var/mobile/.pjsapp-frame.raw", "wb");
-            if (df) { fwrite(g_shadow, 1, (size_t)SHADOW_H * SHADOW_BPR, df); fclose(df); plog("[dump] frame written"); }
+            if (df) { fwrite(g_shadow, 1, (size_t)g_h * g_bpr, df); fclose(df);
+                      plog("[dump] frame written (real g_h*g_bpr, 维度见 [rot])"); }
         }
     }
 
@@ -509,7 +513,7 @@ static void jsv_layout(id self, SEL _cmd) {
     CGRect (*bf)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
     CGRect b = bf(self, sel_registerName("bounds"));
     if (b.s.w <= 0 || b.s.h <= 0) return;
-    long pw = (long)(b.s.w * 2.0), ph = (long)(b.s.h * 2.0);
+    long pw = (long)(b.s.w * (double)g_scale), ph = (long)(b.s.h * (double)g_scale);
     if (pw != (long)g_w || ph != (long)g_h) {
         g_view_w = (long)b.s.w; g_view_h = (long)b.s.h;
         g_w = (unsigned long)pw; g_h = (unsigned long)ph; g_bpr = g_w * 4;
@@ -565,6 +569,23 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     objc_msgSend(vc, sel_registerName("setView:"), g_view);
     objc_msgSend(win, setRootVC, vc);
     objc_msgSend(win, makeKey);
+
+    /* half-res 默认(收益实测见 docs/phase6-report.md)。旗标 .pjsapp-fullres 存在 → 强制全分辨率。
+     * JS 侧靠 __pocket.size() 自适应(布局/触摸维持 2048x1536 虚拟空间不变)。
+     * 同时显式钉 contentsScale:UIView 层隐式=屏幕倍率(2.0), half 模式必须显式改 1.0,
+     * 否则 1024x768 的 contents 会按 2.0 只铺满 1/4 屏。armv7 上 CGFloat=float,
+     * 走类型化函数指针(不用可变参 objc_msgSend,避免 float→double 提升错位)。 */
+    {
+        struct stat hs;
+        g_scale = (stat("/var/mobile/.pjsapp-fullres", &hs) == 0) ? 2 : 1;
+        char hs_[80];
+        snprintf(hs_, sizeof hs_, "[pjsapp] scale=%ld (fullres flag %s)", g_scale,
+                 g_scale == 2 ? "ON" : "off");
+        plog(hs_);
+        id layer = objc_msgSend(g_view, sel_registerName("layer"));
+        void (*setCS)(id, SEL, float) = (void (*)(id, SEL, float))objc_msgSend;
+        setCS(layer, sel_registerName("setContentsScale:"), (float)g_scale);
+    }
     plog("[pjsapp] window up (landscape 1024x768)");
 
     /* QuickJS：环境创建并入 js_env_rebuild（热重载共用同一入口） */

@@ -588,9 +588,24 @@
         if (ROT === 180) return [UW - px, VH - py];
         return [py, VH - px];
       }
+      var S = 1;
+      var lastS = 1;
+      var [scaleSig, setScaleSig] = createSignal(1);
       function fillRect(x, y, w, h, r, g, b) {
         tRect(x, y, w, h);
-        __pocket.fillRect(_tx, _ty, _tw, _th, r, g, b);
+        if (S === 1) {
+          __pocket.fillRect(_tx, _ty, _tw, _th, r, g, b);
+          return;
+        }
+        __pocket.fillRect(
+          Math.round(_tx / S),
+          Math.round(_ty / S),
+          Math.max(1, Math.round(_tw / S)),
+          Math.max(1, Math.round(_th / S)),
+          r,
+          g,
+          b
+        );
       }
       var glyphCache = {};
       function glyphCacheClear() {
@@ -598,7 +613,8 @@
       }
       function glyphBuf(ch, sc, fg, bg) {
         const rot = ROT % 180;
-        const key = ch + "@" + sc + "@" + fg.join(",") + "@" + bg.join(",") + "@" + rot;
+        const Si = S >= 2 ? S | 0 : 1;
+        const key = ch + "@" + sc + "@" + fg.join(",") + "@" + bg.join(",") + "@" + rot + "@" + Si;
         let buf = glyphCache[key];
         if (buf) return buf;
         const gl = FONT[ch];
@@ -607,21 +623,21 @@
           w = 7 * sc;
           h = 5 * sc;
         }
-        buf = new Uint8Array(w * h * 4);
+        const full = new Uint8Array(w * h * 4);
         for (let i = 0; i < w * h; i++) {
-          buf[i * 4] = bg[2];
-          buf[i * 4 + 1] = bg[1];
-          buf[i * 4 + 2] = bg[0];
-          buf[i * 4 + 3] = 255;
+          full[i * 4] = bg[2];
+          full[i * 4 + 1] = bg[1];
+          full[i * 4 + 2] = bg[0];
+          full[i * 4 + 3] = 255;
         }
         const putF = (sx, sy) => {
           for (let dy = 0; dy < sc; dy++) {
             let off = ((sy + dy) * w + sx) * 4;
             for (let dx = 0; dx < sc; dx++) {
-              buf[off] = fg[2];
-              buf[off + 1] = fg[1];
-              buf[off + 2] = fg[0];
-              buf[off + 3] = 255;
+              full[off] = fg[2];
+              full[off + 1] = fg[1];
+              full[off + 2] = fg[0];
+              full[off + 3] = 255;
               off += 4;
             }
           }
@@ -637,20 +653,61 @@
             }
           }
         }
+        if (Si === 1) {
+          glyphCache[key] = full;
+          return full;
+        }
+        const bw = Math.max(1, Math.round(w / Si)), bh = Math.max(1, Math.round(h / Si));
+        buf = new Uint8Array(bw * bh * 4);
+        for (let y = 0; y < bh; y++) {
+          for (let x = 0; x < bw; x++) {
+            let r = 0, g = 0, b = 0, n = 0;
+            for (let dy = 0; dy < Si; dy++) {
+              const py = Math.min(h - 1, y * Si + dy);
+              for (let dx = 0; dx < Si; dx++) {
+                const px = Math.min(w - 1, x * Si + dx);
+                const o = (py * w + px) * 4;
+                r += full[o];
+                g += full[o + 1];
+                b += full[o + 2];
+                n++;
+              }
+            }
+            const d = (y * bw + x) * 4;
+            buf[d] = r / n | 0;
+            buf[d + 1] = g / n | 0;
+            buf[d + 2] = b / n | 0;
+            buf[d + 3] = 255;
+          }
+        }
         glyphCache[key] = buf;
         return buf;
       }
       function drawText(x, y, str, fg, bg, sc) {
         sc = sc || 1;
+        const M = glyphMetrics(sc), bw = M[0], bh = M[1];
+        const Si = S >= 2 ? S | 0 : 1;
         let cx = x, cy = y;
         for (const ch of String(str)) {
-          tRect(cx, cy, 5 * sc, 7 * sc);
-          __pocket.blitBuf(_tx, _ty, _tw, _th, glyphBuf(ch, sc, fg, bg));
-          cx += 6 * sc;
+          tRect(cx, cy, bw, bh);
+          const bx = S === 1 ? _tx : Math.round(_tx / S);
+          const by = S === 1 ? _ty : Math.round(_ty / S);
+          __pocket.blitBuf(bx, by, bw, bh, glyphBuf(ch, sc, fg, bg));
+          cx += M[2] * Si;
         }
       }
+      function glyphMetrics(sc) {
+        const Si = S >= 2 ? S | 0 : 1;
+        const rot90 = ROT % 180 === 90;
+        const bw = Math.max(1, Math.round((rot90 ? 7 * sc : 5 * sc) / Si));
+        const bh = Math.max(1, Math.round((rot90 ? 5 * sc : 7 * sc) / Si));
+        return [bw, bh, bw + Math.max(1, Math.round(sc / Si))];
+      }
       function textW(str, sc) {
-        return String(str).length * 6 * sc - sc;
+        const M = glyphMetrics(sc);
+        const Si = S >= 2 ? S | 0 : 1;
+        const len = String(str).length;
+        return ((len - 1) * M[2] + M[0]) * Si;
       }
       function drawTextC(cx, y, str, fg, bg, sc) {
         drawText(cx - (textW(str, sc) >> 1), y, str, fg, bg, sc);
@@ -728,7 +785,7 @@
       var P = null;
       var PB = null;
       createRenderEffect(() => {
-        const c = count(), ci = colorIdx(), f = fps(), pr = pressed(), wOn = waveOn();
+        const c = count(), ci = colorIdx(), f = fps(), pr = pressed(), wOn = waveOn(), sEnrolled = scaleSig();
         if (!L || !P) return;
         const accent = SWATCHES[ci];
         fillRect(0, 0, UW, VH, BG[0], BG[1], BG[2]);
@@ -814,6 +871,16 @@
       });
       globalThis.__frame = function(evs) {
         wall += 16.7;
+        {
+          const sz0 = __pocket.size();
+          if (sz0[0] > 0) {
+            S = 2048 / sz0[0];
+            if (S !== lastS) {
+              lastS = S;
+              setScaleSig(S);
+            }
+          }
+        }
         const o = __pocket.orientation();
         if (o !== devOri()) {
           setDevOri(o);

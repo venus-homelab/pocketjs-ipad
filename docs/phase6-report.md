@@ -76,8 +76,28 @@ postinst 用 `timeout 8 uicache || true` 兜底不阻塞安装；图标本就已
 
 ## 五、遗留 / 下一步候选
 
-1. **present=25ms/帧** 是当前帧预算主瓶颈(CGImage 内容上传)。候选：
-   half-res(2048×1536 → 1024×768 内容,contentsScale 对半)先量收益;
-   或 EAGL+IOSurfaceRootUserClient 路线(iosurface-as-contents 已在 iOS 10 撞黑屏,
-   见 phase5 报告 §八,不作首选)。
-2. Phase⑥ 收尾后归档(本报告)。
+1. ~~**present=25ms/帧** 是当前帧预算主瓶颈(CGImage 内容上传)~~ —— 已解决,见下节。
+2. Phase⑥ 收尾归档(本报告)。
+
+## 六、half-res 默认化(2026-12-06,帧预算翻倍的收官战)
+
+A/B 实测(同一界面、同一负载):
+
+| 模式 | fps | frame | draw | present |
+|---|---|---|---|---|
+| 全分辨率(影子 2048×1536) | 27.4 | 26ms | 1.9ms | 25.0ms |
+| half-res(影子 1024×768) | **59.2** | 5.6ms | 1.3ms | **5.2ms** |
+
+- 接法:C 侧 `g_scale` 控点→像素倍率(默认 1;旗标 `.pjsapp-fullres` 强制 2)。
+  jsv_layout 按 g_scale 算影子尺寸;boot 时**显式** `setContentsScale:`( UIView 层隐式
+  =屏幕倍率 2.0,half 模式不显式改 1.0 会让 contents 只铺 1/4 屏;armv7 CGFloat=float,
+  必须走类型化函数指针,躲开可变参 objc_msgSend 的 float→double 提升)。
+- JS 侧零布局改动:虚拟空间恒为 2048×1536(布局/触摸/字距活全不动),只把绘制调用按
+  `S = 2048/size()[0]` 缩放;S 变化走 `scaleSig` 信号触发 effect 重绘(反应式,不依赖重启)。
+- **字形"(挤)"教训**:half-res 不能按 `sc2=round(sc/2)` 重绘字形——字宽 `5*sc2` 会超过
+  步进 `6*sc/Si`(sc=3: 字宽 10 vs 步进 9),字母互叠。正解是**箱式降采样**整块字形位图
+  到 `round(5sc/Si)×round(7sc/Si)`(保持 5:6 比例,箱均自带抗锯齿,A=255 预乘恒等故
+  混色合法);步进改按"字宽+自然间隙 `round(sc/Si)`"推导(sc=3 → 字宽 8/步进 10,间隙
+  2px;sc=4/6/8 与全分辨率公式完全一致)。修复前后几何 bbox 逐像素对比:卡片/滑块槽/
+  按钮坐标零变化,只有标签字形尺寸回归正常。
+- 交互链路在 half 模式复验:点 PURPLE 色块 → accent 全链路(滑块/波浪/toggle/字形)变色 ✓。

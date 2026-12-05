@@ -84,10 +84,18 @@ function invPt(px, py) {
   return [py, VH - px];   /* 270 */
 }
 
-/* ---------------- 绘制原语（虚拟空间 → 旋转映射） ---------------- */
+/* ---------------- 绘制原语（虚拟空间 → 旋转映射 → half-res 缩放） ----------------
+ * half-res 实验(2026-12-06): C 侧影子可降到 (2048/S)×(1536/S)(旗标 .pjsapp-halfres,
+ * g_scale=1)。布局/触摸/字体位置全部维持 2048×1536 虚拟设计,只有绘制调用按 S 缩小,
+ * 换取 CGImage 上传量 1/S²。S 由 __frame 每帧从 __pocket.size() 校准。 */
+let S = 1;
+let lastS = 1;
+const [scaleSig, setScaleSig] = createSignal(1);
 function fillRect(x, y, w, h, r, g, b) {
   tRect(x, y, w, h);
-  __pocket.fillRect(_tx, _ty, _tw, _th, r, g, b);
+  if (S === 1) { __pocket.fillRect(_tx, _ty, _tw, _th, r, g, b); return; }
+  __pocket.fillRect(Math.round(_tx / S), Math.round(_ty / S),
+                    Math.max(1, Math.round(_tw / S)), Math.max(1, Math.round(_th / S)), r, g, b);
 }
 
 const glyphCache = {};
@@ -95,23 +103,24 @@ function glyphCacheClear() { for (const k in glyphCache) delete glyphCache[k]; }
 
 function glyphBuf(ch, sc, fg, bg) {
   const rot = ROT % 180;                          /* 0 或 90（180 用 0 的位图） */
-  /* key 必须含 bg：-/+ 按钮按下态 bg 会变，漏了会撞缓存 */
-  const key = ch + "@" + sc + "@" + fg.join(",") + "@" + bg.join(",") + "@" + rot;
+  /* key 必须含 bg：-/+ 按钮按下态 bg 会变，漏了会撞缓存；含 S：降采样尺寸随 S 变 */
+  const Si = S >= 2 ? (S | 0) : 1;
+  const key = ch + "@" + sc + "@" + fg.join(",") + "@" + bg.join(",") + "@" + rot + "@" + Si;
   let buf = glyphCache[key];
   if (buf) return buf;
   const gl = FONT[ch];
   let w = 5 * sc, h = 7 * sc;
   if (rot === 90) { w = 7 * sc; h = 5 * sc; }
-  buf = new Uint8Array(w * h * 4);
+  const full = new Uint8Array(w * h * 4);
   /* 背景：整个字形位图填 bg（杜绝 alpha=0 透明洞），前景位画 fg（v3 语义,v4 曾写反） */
   for (let i = 0; i < w * h; i++) {
-    buf[i*4] = bg[2]; buf[i*4+1] = bg[1]; buf[i*4+2] = bg[0]; buf[i*4+3] = 255;
+    full[i*4] = bg[2]; full[i*4+1] = bg[1]; full[i*4+2] = bg[0]; full[i*4+3] = 255;
   }
   const putF = (sx, sy) => {   /* 在（可能已旋转的）字形位图内画 sc×sc 前景块 */
     for (let dy = 0; dy < sc; dy++) {
       let off = ((sy + dy) * w + sx) * 4;
       for (let dx = 0; dx < sc; dx++) {
-        buf[off] = fg[2]; buf[off+1] = fg[1]; buf[off+2] = fg[0]; buf[off+3] = 255;
+        full[off] = fg[2]; full[off+1] = fg[1]; full[off+2] = fg[0]; full[off+3] = 255;
         off += 4;
       }
     }
@@ -127,21 +136,65 @@ function glyphBuf(ch, sc, fg, bg) {
       }
     }
   }
+  if (Si === 1) { glyphCache[key] = full; return full; }
+  /* half-res 箱式降采样 Si×Si → round(w/Si)×round(h/Si)。
+   * 为什么不用 sc2=round(sc/2) 重绘: 那会让字形宽 5*sc2 超过步进 6*sc/Si
+   * (如 sc=3: 字形 10px vs 步进 9px) → 字符互叠,观感"挤"。降采样保持 5:6 比例,
+   * 且箱均带来天然抗锯齿(A=255 预乘恒等,混色合法)。 */
+  const bw = Math.max(1, Math.round(w / Si)), bh = Math.max(1, Math.round(h / Si));
+  buf = new Uint8Array(bw * bh * 4);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let dy = 0; dy < Si; dy++) {
+        const py = Math.min(h - 1, y * Si + dy);
+        for (let dx = 0; dx < Si; dx++) {
+          const px = Math.min(w - 1, x * Si + dx);
+          const o = (py * w + px) * 4;
+          r += full[o]; g += full[o+1]; b += full[o+2]; n++;
+        }
+      }
+      const d = (y * bw + x) * 4;
+      buf[d] = r / n | 0; buf[d+1] = g / n | 0; buf[d+2] = b / n | 0; buf[d+3] = 255;
+    }
+  }
   glyphCache[key] = buf;
   return buf;
 }
 
 function drawText(x, y, str, fg, bg, sc) {
   sc = sc || 1;
+  /* half-res 字形走箱式降采样(见 glyphBuf);blit 尺寸与步进均由 glyphMetrics 推导
+   * (blitBuf 按行 stride 读 buf,bw/bh 必须与 glyphBuf 产出严格一致) */
+  const M = glyphMetrics(sc), bw = M[0], bh = M[1];
+  const Si = S >= 2 ? (S | 0) : 1;
   let cx = x, cy = y;
   for (const ch of String(str)) {
-    tRect(cx, cy, 5 * sc, 7 * sc);
-    __pocket.blitBuf(_tx, _ty, _tw, _th, glyphBuf(ch, sc, fg, bg));
-    cx += 6 * sc;
+    tRect(cx, cy, bw, bh);
+    const bx = S === 1 ? _tx : Math.round(_tx / S);
+    const by = S === 1 ? _ty : Math.round(_ty / S);
+    __pocket.blitBuf(bx, by, bw, bh, glyphBuf(ch, sc, fg, bg));
+    cx += M[2] * Si;
   }
 }
 
-function textW(str, sc) { return String(str).length * 6 * sc - sc; }
+/* 字形度量(物理 px): [宽, 高, 步进]。步进 = 字宽 + 自然间隙 round(sc/Si)。
+ * 不能按 6*sc/Si 推步进: 奇数 sc 下 round(5sc/Si) 会把字宽/步进比从 5:6 撑到 8:9
+ * (sc=3: 字宽 8 vs 步进 9,字母间隔只剩 1px,观感重叠);按 字宽+间隙 推导则
+ * sc=3 → 步进 10(间隙 2px),sc=4/6/8 与原 6sc/Si 完全一致。 */
+function glyphMetrics(sc) {
+  const Si = S >= 2 ? (S | 0) : 1;
+  const rot90 = (ROT % 180) === 90;
+  const bw = Math.max(1, Math.round((rot90 ? 7 * sc : 5 * sc) / Si));
+  const bh = Math.max(1, Math.round((rot90 ? 5 * sc : 7 * sc) / Si));
+  return [bw, bh, bw + Math.max(1, Math.round(sc / Si))];
+}
+function textW(str, sc) {
+  const M = glyphMetrics(sc);
+  const Si = S >= 2 ? (S | 0) : 1;
+  const len = String(str).length;
+  return ((len - 1) * M[2] + M[0]) * Si;   /* 虚拟单位;S=1 时 = len*6sc-sc(与原式一致) */
+}
 function drawTextC(cx, y, str, fg, bg, sc) { drawText(cx - (textW(str, sc) >> 1), y, str, fg, bg, sc); }
 
 function roundRect(x, y, w, h, rad, r, g, b) {
@@ -218,7 +271,7 @@ let PB = null;   /* COUNTER 卡（c1）元件几何：minus/plus */
 
 createRenderEffect(() => {
   /* 依赖必须先读：早退在读取之前 = 零依赖注册 = effect 永不再触发（Solid 陷阱） */
-  const c = count(), ci = colorIdx(), f = fps(), pr = pressed(), wOn = waveOn();
+  const c = count(), ci = colorIdx(), f = fps(), pr = pressed(), wOn = waveOn(), sEnrolled = scaleSig();
   if (!L || !P) return;
   const accent = SWATCHES[ci];
 
@@ -308,6 +361,14 @@ createRenderEffect(() => {
 /* ---------------- 触摸路由 ---------------- */
 globalThis.__frame = function (evs) {
   wall += 16.7;
+  /* half-res 校准: 虚拟设计宽 2048 / 实际影子宽 = S(全分辨率=1, half=2) */
+  {
+    const sz0 = __pocket.size();
+    if (sz0[0] > 0) {
+      S = 2048 / sz0[0];
+      if (S !== lastS) { lastS = S; setScaleSig(S); }   /* 变尺度 → effect 重绘(反应式) */
+    }
+  }
   const o = __pocket.orientation();
   if (o !== devOri()) { setDevOri(o); applyOrientation(o); }
   if (L === null || L.vw !== UW || L.vh !== VH) {   /* 朝向/尺寸变化 → 重算布局 */
