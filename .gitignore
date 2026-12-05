@@ -5,3 +5,4 @@ tools/mip
 tools/GS*
 tools/installd
 tools/*.asm
+rust/pocketcore/target/

@@ -1,0 +1,12 @@
+[package]
+name = "pocketcore"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "pocketcore"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
