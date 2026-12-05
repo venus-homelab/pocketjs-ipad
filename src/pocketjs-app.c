@@ -63,7 +63,10 @@ extern void CGImageRelease(CGImageRef image);
 #define SHADOW_W 2048
 #define SHADOW_H 1536
 #define SHADOW_BPR (SHADOW_W * 4)
-static unsigned char *g_shadow;
+/* 三缓冲轮转：CA 异步读 CGImage 背后的内存，单缓冲会被下一帧覆写 → 拖影发糊 */
+static unsigned char *g_buf[3];
+static int g_cur;
+static unsigned char *g_shadow;                 /* 当前绘制目标（tick 内重指向） */
 static long g_view_w = 1024, g_view_h = 768;   /* 点尺寸（横屏） */
 
 static FILE *g_log;
@@ -337,10 +340,25 @@ static void tick_cb(id self, SEL _cmd, id timer) {
 
     TEv evs[64]; int n = 0;
     while (n < 64 && tev_pop(&evs[n])) n++;
+    g_shadow = g_buf[g_cur];                 /* 本帧绘制目标 */
     uint64_t td0 = now_us_();
     call_frame(evs, n);
     pump_jobs();
-    render_and_present();
+    render_and_present();                    /* 包装当前缓冲交 CA */
+    /* 旗标触发帧转储（自检回路：ssh 建旗标 → raw 落盘 → 主机转 PNG） */
+    if ((g_tick_count & 15) == 0) {
+        struct stat dst;
+        if (stat("/var/mobile/.pjsapp-dump", &dst) == 0) {
+            unlink("/var/mobile/.pjsapp-dump");
+            FILE *df = fopen("/var/mobile/.pjsapp-frame.raw", "wb");
+            if (df) {
+                fwrite(g_buf[g_cur], 1, (size_t)SHADOW_H * SHADOW_BPR, df);
+                fclose(df);
+                plog("[dump] frame written");
+            }
+        }
+    }
+    g_cur = (g_cur + 1) % 3;                 /* 下一帧换下一块（CA 读旧的） */
     uint64_t t1 = now_us_();
     g_frame_ms = g_frame_ms ? (g_frame_ms * 0.9 + (double)(t1 - td0) / 1000.0 * 0.1)
                             : (double)(t1 - td0) / 1000.0;
@@ -380,9 +398,13 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     SEL setRootVC = sel_registerName("setRootViewController:");
     SEL makeKey = sel_registerName("makeKeyAndVisible");
 
-    /* 影子 */
-    g_shadow = malloc((size_t)SHADOW_H * SHADOW_BPR);
-    if (!g_shadow) { plog("[pjsapp] FATAL: shadow malloc"); return nil; }
+    /* 三缓冲 */
+    for (int i = 0; i < 3; i++) {
+        g_buf[i] = malloc((size_t)SHADOW_H * SHADOW_BPR);
+        if (!g_buf[i]) { plog("[pjsapp] FATAL: buf malloc"); return nil; }
+        memset(g_buf[i], 10, (size_t)SHADOW_H * SHADOW_BPR);
+    }
+    g_shadow = g_buf[0];
     fb_clear(10, 14, 22);
 
     /* 窗口：横屏锁定的点尺寸 */
