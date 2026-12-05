@@ -83,3 +83,14 @@ SpringBoard 合成打架——单独 App 形态下**全部不再需要**。相�
 3. 竖屏/双向旋转（目前锁横屏）
 4. 字形渲染升级（抗锯齿/更大字号插值）或引入位图字体资产
 5. AppSync 正规化打包成 deb（可选——当前 /Applications + uicache 已够用）
+
+## 七、补遗（验收日捕获）：CGImageCreate 字节序常量陷阱
+
+- 症状：设备上除白色外全部组件颜色与预期不同（白=全通道相等，换序不变）
+- 根因：`kCGImageByteOrder32Little` 真值是 `(2<<12)=8192`（SDK 头文件
+  CGImage.h:36），误传 4096（= 16Little）→ 对 32bpp 无效 → CG 回退大端 →
+  通道错乱
+- 修复：bitmapInfo = `kCGImageAlphaNoneSkipFirst(6) | 8192`；用户确认六色全部
+  与名称一致
+- 教训：枚举常量一律 grep SDK 头文件取真值，不凭记忆写数值（原则 6：
+  能力自述不可信必须实测——连自己写的常量也一样）

@@ -305,9 +305,11 @@ static void render_and_present(void) {
     CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, g_shadow,
             (size_t)SHADOW_H * SHADOW_BPR, NULL);
     if (!prov) return;
-    /* BGRA bytes = LE uint32 AARRGGBB → NoneSkipFirst|32Little（X=A 忽略） */
+    /* BGRA bytes = LE uint32 AARRGGBB → NoneSkipFirst|32Little（X=A 忽略）
+     * 32Little 的真值是 (2<<12)=8192（SDK 头文件 CGImage.h:36 实锤）；
+     * 此前误传 4096=16Little → CG 回退大端 → 通道错乱（白不变其他全变） */
     CGImageRef img = CGImageCreate(SHADOW_W, SHADOW_H, 8, 32, SHADOW_BPR, g_cs,
-            6 | 4096 /* NoneSkipFirst | ByteOrder32Little */, prov, NULL, 0, 0);
+            6 | 8192 /* NoneSkipFirst | ByteOrder32Little */, prov, NULL, 0, 0);
     CGDataProviderRelease(prov);
     if (!img) return;
     id layer = objc_msgSend(g_view, sel_registerName("layer"));
