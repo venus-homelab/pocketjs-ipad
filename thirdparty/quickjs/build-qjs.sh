@@ -8,9 +8,11 @@ SDK="$IOS_TOOL/iPhoneOS10.3.sdk"
 LD64="$IOS_TOOL/x-ld64/bin/x86_64-apple-darwin13.4.0-ld"
 export LD_LIBRARY_PATH="$IOS_TOOL/x-libdispatch/lib:$IOS_TOOL/x-tapi/lib"
 
-QJS_ROOT="$(dirname "$0")"
+QJS_ROOT="${QJS_ROOT:-$(dirname "$0")}"
 SRC="$QJS_ROOT/quickjs-2025-04-26"
-OBJ="$QJS_ROOT/obj"
+ARCH="${ARCH:-armv7}"
+SRC="${QJS_SRC:-$QJS_ROOT/quickjs-2025-04-26}"
+OBJ="${QJS_OBJ:-$QJS_ROOT/obj-$ARCH}"
 mkdir -p "$OBJ"
 
 # --- armv7 补丁: 关闭 CONFIG_ATOMICS -----------------------------------
@@ -24,7 +26,7 @@ fi
 
 # 用函数传参, 避免 eval 吃引号 (第一版踩坑: CONFIG_VERSION 字符串被展平)
 compile() {
-  clang -target armv7-apple-ios10.3 -O2 -Wall -Wno-unused-function \
+  clang -target ${ARCH}-apple-ios10.3 -O2 -Wall -Wno-unused-function \
     -isysroot "$SDK" -miphoneos-version-min=10.3 \
     -I"$QJS_ROOT/stub" -D_GNU_SOURCE -DCONFIG_VERSION='"2025-04-26"' "$@"
 }
@@ -42,7 +44,7 @@ ls -l "$QJS_ROOT/libquickjs.a"
 
 echo "[3/3] link smoke"
 compile -I"$SRC" -c "$QJS_ROOT/main.c" -o "$OBJ/main.o"
-LDFLAGS="-arch armv7 -platform_version ios 10.3 10.3 -e _main -undefined dynamic_lookup \
+LDFLAGS="-arch ${ARCH} -platform_version ios 10.3 10.3 -e _main -undefined dynamic_lookup \
  -F$SDK/System/Library/Frameworks -F$SDK/System/Library/PrivateFrameworks \
  -L$SDK/usr/lib -L$SDK/usr/lib/system \
  -framework CoreFoundation -lSystem"

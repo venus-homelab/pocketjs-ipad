@@ -116,6 +116,7 @@ const [waveOn, setWaveOn] = createSignal(true);
 const [fps, setFps] = createSignal(0);
 const [pressed, setPressed] = createSignal("");   // 当前按下的控件 id
 
+const CORE_VER = String(__pocket.coreVersion() || "?").toUpperCase();
 const SWATCHES = [ACCENT, PURPLE, GREEN, ORANGE, RED, PINK];
 const SWATCH_NAMES = ["CYAN", "PURPLE", "GREEN", "AMBER", "RED", "PINK"];
 
@@ -151,7 +152,7 @@ createEffect(() => {
 
   /* 顶栏 */
   drawText(60, 42, "POCKETJS", TEXT, BG, 6);
-  drawText(64 + 6, 110, "", 0, 0, 0, 1); // spacing noop
+  drawText(60, 96, "CORE:" + CORE_VER, ACCENT_DIM, BG, 3);
   __pocket.fillRect(60, 118, W - 120, 2, BORDER[0], BORDER[1], BORDER[2]);
   const fs = "FPS:" + Math.round(f);
   drawText(W - 60 - textW(fs, 4), 46, fs, DIM, BG, 4);
@@ -166,6 +167,8 @@ createEffect(() => {
 
   const cs = String(c);
   drawTextCentered(c1.x + c1.w / 2, c1.y + 150, cs, TEXT, CARD, 16);
+  drawText(c1.x + 90, c1.y + 300, "CORE ENGINE", ACCENT_DIM, CARD, 2);
+  __pocket.coreGradient(c1.x + 90, c1.y + 340, 700, 44);
 
   /* +/- 按钮 */
   const minusRect = { x: c1.x + 90, y: c1.y + 390, w: 220, h: 140 };
@@ -269,8 +272,8 @@ globalThis.__frame = function (evs) {
       ptr.fired = false;
       ptr.dragSlider = false;
       const h = hit(ptr.x, ptr.y);
-      if (h === "minus") { setCount(c => c - 1); ptr.fired = true; setPressed("minus"); }
-      else if (h === "plus") { setCount(c => c + 1); ptr.fired = true; setPressed("plus"); }
+      if (h === "minus") { setCount(c => __pocket.coreAdd(c, -1)); ptr.fired = true; setPressed("minus"); }
+      else if (h === "plus") { setCount(c => __pocket.coreAdd(c, 1)); ptr.fired = true; setPressed("plus"); }
       else if (h === "toggle") { setWaveOn(w => !w); ptr.fired = true; setPressed("toggle"); }
       else if (h && h.indexOf("swatch") === 0) { setColorIdx(+h.slice(6)); ptr.fired = true; setPressed(h); }
     } else if (ptr.down) {
@@ -296,4 +299,5 @@ globalThis.__frame = function (evs) {
     ptr.down = false;
     setPressed("");
   }
+  __pocket.markDirty();                        /* 每帧置脏：IOSurface 翻页零上传，放心常刷 */
 };

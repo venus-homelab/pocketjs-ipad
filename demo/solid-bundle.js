@@ -646,6 +646,7 @@
       var [waveOn, setWaveOn] = createSignal(true);
       var [fps, setFps] = createSignal(0);
       var [pressed, setPressed] = createSignal("");
+      var CORE_VER = String(__pocket.coreVersion() || "?").toUpperCase();
       var SWATCHES = [ACCENT, PURPLE, GREEN, ORANGE, RED, PINK];
       var SWATCH_NAMES = ["CYAN", "PURPLE", "GREEN", "AMBER", "RED", "PINK"];
       var L = {
@@ -673,7 +674,7 @@
         const accent = SWATCHES[ci];
         __pocket.clear(BG[0], BG[1], BG[2]);
         drawText(60, 42, "POCKETJS", TEXT, BG, 6);
-        drawText(64 + 6, 110, "", 0, 0, 0, 1);
+        drawText(60, 96, "CORE:" + CORE_VER, ACCENT_DIM, BG, 3);
         __pocket.fillRect(60, 118, W - 120, 2, BORDER[0], BORDER[1], BORDER[2]);
         const fs = "FPS:" + Math.round(f);
         drawText(W - 60 - textW(fs, 4), 46, fs, DIM, BG, 4);
@@ -685,6 +686,8 @@
         drawText(c1.x + 44, c1.y + 40, "COUNTER", DIM, CARD, 4);
         const cs = String(c);
         drawTextCentered(c1.x + c1.w / 2, c1.y + 150, cs, TEXT, CARD, 16);
+        drawText(c1.x + 90, c1.y + 300, "CORE ENGINE", ACCENT_DIM, CARD, 2);
+        __pocket.coreGradient(c1.x + 90, c1.y + 340, 700, 44);
         const minusRect = { x: c1.x + 90, y: c1.y + 390, w: 220, h: 140 };
         const plusRect = { x: c1.x + c1.w - 310, y: c1.y + 390, w: 220, h: 140 };
         const mAct = pr === "minus", pAct = pr === "plus";
@@ -784,11 +787,11 @@
             ptr.dragSlider = false;
             const h = hit(ptr.x, ptr.y);
             if (h === "minus") {
-              setCount((c) => c - 1);
+              setCount((c) => __pocket.coreAdd(c, -1));
               ptr.fired = true;
               setPressed("minus");
             } else if (h === "plus") {
-              setCount((c) => c + 1);
+              setCount((c) => __pocket.coreAdd(c, 1));
               ptr.fired = true;
               setPressed("plus");
             } else if (h === "toggle") {
@@ -821,6 +824,7 @@
           ptr.down = false;
           setPressed("");
         }
+        __pocket.markDirty();
       };
     }
   });

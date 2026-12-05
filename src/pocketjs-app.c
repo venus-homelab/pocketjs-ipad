@@ -59,14 +59,16 @@ extern void CGImageRelease(CGImageRef image);
 /* ---- QuickJS ---- */
 #include "quickjs.h"
 
+/* ---- Rust core (pocketcore, armv7s 静态库) ---- */
+extern int pocket_add(int a, int b);
+extern const char *pocket_version(void);
+extern void pocket_gradient(int n, unsigned char *out);
+
 /* ---- 帧缓冲 ---- */
 #define SHADOW_W 2048
 #define SHADOW_H 1536
 #define SHADOW_BPR (SHADOW_W * 4)
-/* 三缓冲轮转：CA 异步读 CGImage 背后的内存，单缓冲会被下一帧覆写 → 拖影发糊 */
-static unsigned char *g_buf[3];
-static int g_cur;
-static unsigned char *g_shadow;                 /* 当前绘制目标（tick 内重指向） */
+static unsigned char *g_shadow;
 static long g_view_w = 1024, g_view_h = 768;   /* 点尺寸（横屏） */
 
 static FILE *g_log;
@@ -171,6 +173,51 @@ static JSValue js_get_touch(JSContext *ctx, JSValueConst thiz, int argc, JSValue
         JS_SetPropertyUint32(ctx, arr, (uint32_t)idx++, o);
     }
     return arr;
+}
+
+/* coreVersion()：Rust 版本串 */
+static JSValue js_core_version(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz; (void)argc; (void)argv;
+    const char *v = pocket_version();
+    return JS_NewStringLen(ctx, v, strlen(v));
+}
+
+/* coreAdd(a, b)：Rust 加法 */
+static JSValue js_core_add(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz;
+    int32_t a = 0, b = 0;
+    if (argc >= 2) { JS_ToInt32(ctx, &a, argv[0]); JS_ToInt32(ctx, &b, argv[1]); }
+    return JS_NewInt32(ctx, pocket_add(a, b));
+}
+
+/* coreGradient(x, y, w, h)：Rust LCG 灰度直写影子 */
+static JSValue js_core_gradient(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz;
+    if (argc < 4 || !g_shadow) return JS_UNDEFINED;
+    int64_t x = 0, y = 0;
+    uint32_t w = 0, h = 0;
+    JS_ToInt64(ctx, &x, argv[0]);
+    JS_ToInt64(ctx, &y, argv[1]);
+    JS_ToUint32(ctx, &w, argv[2]);
+    JS_ToUint32(ctx, &h, argv[3]);
+    if (w == 0 || h == 0) return JS_UNDEFINED;
+    long x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    long x1 = (x + (int64_t)w > SHADOW_W) ? SHADOW_W : x + (int64_t)w;
+    long y1 = (y + (int64_t)h > SHADOW_H) ? SHADOW_H : y + (int64_t)h;
+    if (x1 <= x0 || y1 <= y0) return JS_UNDEFINED;
+    long cw = x1 - x0, ch = y1 - y0;
+    static unsigned char *grad;
+    static long grad_n;
+    if (grad_n < cw) { grad = realloc(grad, (size_t)cw); grad_n = cw; }
+    pocket_gradient((int)cw, grad);
+    for (long ry = 0; ry < ch; ry++) {
+        unsigned char *row = g_shadow + (size_t)(y0 + ry) * SHADOW_BPR + (size_t)x0 * 4;
+        for (long rx = 0; rx < cw; rx++) {
+            unsigned char v = grad[(rx + (ry * 7)) % cw];
+            row[rx*4+0] = v; row[rx*4+1] = v; row[rx*4+2] = v; row[rx*4+3] = 255;
+        }
+    }
+    return JS_UNDEFINED;
 }
 
 static JSValue js_stats(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
@@ -305,11 +352,9 @@ static void render_and_present(void) {
     CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, g_shadow,
             (size_t)SHADOW_H * SHADOW_BPR, NULL);
     if (!prov) return;
-    /* BGRA bytes = LE uint32 AARRGGBB → NoneSkipFirst|32Little（X=A 忽略）
-     * 32Little 的真值是 (2<<12)=8192（SDK 头文件 CGImage.h:36 实锤）；
-     * 此前误传 4096=16Little → CG 回退大端 → 通道错乱（白不变其他全变） */
+    /* BGRA bytes = LE uint32 AARRGGBB → NoneSkipFirst|32Little（X=A 忽略） */
     CGImageRef img = CGImageCreate(SHADOW_W, SHADOW_H, 8, 32, SHADOW_BPR, g_cs,
-            6 | 8192 /* NoneSkipFirst | ByteOrder32Little */, prov, NULL, 0, 0);
+            6 | 8192 /* NoneSkipFirst | 32Little（SDK CGImage.h:36 实锤） */, prov, NULL, 0, 0);
     CGDataProviderRelease(prov);
     if (!img) return;
     id layer = objc_msgSend(g_view, sel_registerName("layer"));
@@ -320,6 +365,16 @@ static void render_and_present(void) {
 static void tick_cb(id self, SEL _cmd, id timer) {
     (void)self; (void)_cmd; (void)timer;
     uint64_t t0 = now_us_();
+    /* 帧转储旗标（自截屏回路） */
+    if ((g_tick_count & 63) == 0) {
+        struct stat dst;
+        if (stat("/var/mobile/.pjsapp-dump", &dst) == 0) {
+            unlink("/var/mobile/.pjsapp-dump");
+            FILE *df = fopen("/var/mobile/.pjsapp-frame.raw", "wb");
+            if (df) { fwrite(g_shadow, 1, (size_t)SHADOW_H * SHADOW_BPR, df); fclose(df); plog("[dump] frame written"); }
+        }
+    }
+
     static uint64_t last;
     if (last) {
         double dt = (double)(t0 - last) / 1000.0;
@@ -342,25 +397,10 @@ static void tick_cb(id self, SEL _cmd, id timer) {
 
     TEv evs[64]; int n = 0;
     while (n < 64 && tev_pop(&evs[n])) n++;
-    g_shadow = g_buf[g_cur];                 /* 本帧绘制目标 */
     uint64_t td0 = now_us_();
     call_frame(evs, n);
     pump_jobs();
-    render_and_present();                    /* 包装当前缓冲交 CA */
-    /* 旗标触发帧转储（自检回路：ssh 建旗标 → raw 落盘 → 主机转 PNG） */
-    if ((g_tick_count & 15) == 0) {
-        struct stat dst;
-        if (stat("/var/mobile/.pjsapp-dump", &dst) == 0) {
-            unlink("/var/mobile/.pjsapp-dump");
-            FILE *df = fopen("/var/mobile/.pjsapp-frame.raw", "wb");
-            if (df) {
-                fwrite(g_buf[g_cur], 1, (size_t)SHADOW_H * SHADOW_BPR, df);
-                fclose(df);
-                plog("[dump] frame written");
-            }
-        }
-    }
-    g_cur = (g_cur + 1) % 3;                 /* 下一帧换下一块（CA 读旧的） */
+    render_and_present();
     uint64_t t1 = now_us_();
     g_frame_ms = g_frame_ms ? (g_frame_ms * 0.9 + (double)(t1 - td0) / 1000.0 * 0.1)
                             : (double)(t1 - td0) / 1000.0;
@@ -400,13 +440,9 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     SEL setRootVC = sel_registerName("setRootViewController:");
     SEL makeKey = sel_registerName("makeKeyAndVisible");
 
-    /* 三缓冲 */
-    for (int i = 0; i < 3; i++) {
-        g_buf[i] = malloc((size_t)SHADOW_H * SHADOW_BPR);
-        if (!g_buf[i]) { plog("[pjsapp] FATAL: buf malloc"); return nil; }
-        memset(g_buf[i], 10, (size_t)SHADOW_H * SHADOW_BPR);
-    }
-    g_shadow = g_buf[0];
+    /* 影子 */
+    g_shadow = malloc((size_t)SHADOW_H * SHADOW_BPR);
+    if (!g_shadow) { plog("[pjsapp] FATAL: shadow malloc"); return nil; }
     fb_clear(10, 14, 22);
 
     /* 窗口：横屏锁定的点尺寸 */
@@ -445,6 +481,9 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     JS_SetPropertyStr(g_ctx, pocket, "blank",    JS_NewCFunction(g_ctx, js_blank, "blank", 0));
     JS_SetPropertyStr(g_ctx, pocket, "capture",  JS_NewCFunction(g_ctx, js_capture, "capture", 1));
     JS_SetPropertyStr(g_ctx, pocket, "blitBuf",  JS_NewCFunction(g_ctx, js_blit_buf, "blitBuf", 5));
+    JS_SetPropertyStr(g_ctx, pocket, "coreVersion", JS_NewCFunction(g_ctx, js_core_version, "coreVersion", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "coreAdd",  JS_NewCFunction(g_ctx, js_core_add, "coreAdd", 2));
+    JS_SetPropertyStr(g_ctx, pocket, "coreGradient", JS_NewCFunction(g_ctx, js_core_gradient, "coreGradient", 4));
     JS_SetPropertyStr(g_ctx, global, "__pocket", pocket);
     JS_FreeValue(g_ctx, global);
 
