@@ -92,13 +92,12 @@ globalThis.__frame = function (evs) {
 
   if (evs.length > 0) {
     lastTouchT = wall;
-    if (!visible()) setVisible(true);
+    if (!visible()) { setVisible(true); __pocket.capture(true); }   /* 吞 SB 提交 = 零闪屏 */
   }
   if (wall - lastTouchT > 4000) {
     if (visible()) {
       setVisible(false);
-      __pocket.clear(0, 0, 0);      /* 还屏：主动清一次，否则冻结帧挂在 fb 上
-                                       等 SB 重合成（时钟分钟/锁屏）才被盖掉 */
+      __pocket.blank();             /* 原子：黑帧上屏一次 + 关捕获交还主屏 */
     }
     return;
   }

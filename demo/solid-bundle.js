@@ -602,12 +602,15 @@
         setFps(st.fps);
         if (evs.length > 0) {
           lastTouchT = wall;
-          if (!visible()) setVisible(true);
+          if (!visible()) {
+            setVisible(true);
+            __pocket.capture(true);
+          }
         }
         if (wall - lastTouchT > 4e3) {
           if (visible()) {
             setVisible(false);
-            __pocket.clear(0, 0, 0);
+            __pocket.blank();
           }
           return;
         }

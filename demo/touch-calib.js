@@ -31,9 +31,12 @@ globalThis.__frame = function (evs) {
   const now = lastMs + 1000 / Math.max(st.fps, 1);
   lastMs = now;
 
-  if (evs.length > 0) lastTouchMs = now;
+  if (evs.length > 0) {
+    lastTouchMs = now;
+    if (!lastDrawn) __pocket.capture(true);   // 开窗：独占合成
+  }
   if (now - lastTouchMs > LINGER_MS) {
-    if (lastDrawn) { __pocket.clear(0, 0, 0); lastDrawn = false; }  // 关窗一次性清屏
+    if (lastDrawn) { __pocket.blank(); lastDrawn = false; }  // 原子关窗：黑帧上屏 + 还屏
     return;
   }
   lastDrawn = true;

@@ -25,6 +25,8 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <dlfcn.h>
+#include <time.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include "quickjs.h"
 
@@ -62,30 +64,34 @@ static void plog(const char *m) {
     if (g_log) { fprintf(g_log, "%s\n", m); fflush(g_log); }
 }
 
-/* ---- 帧缓冲 ---- */
-static unsigned char *g_fb;
+static volatile long g_last_touch_ms;
+static uint64_t now_us(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+static uint64_t now_ms64(void) { return now_us() / 1000; }
+
+/* ---- 渲染目标：影子缓冲（JS 永远画这里），present 时 memcpy 到"当前前面" ----
+ * 教训（探针②+卡死事故）：SB 多缓冲轮转提交，GetLayerDefaultSurface(0) 只返回
+ * 调用时刻的前面；吞提交会把扫描面冻结在 SB 最后一帧上，而我们缓存的面早已
+ * 不是前面 → 写的对面 = 屏幕冻死。所以：不吞提交，每次 present 重新抓前面。 */
+static unsigned char *g_fb;             /* = g_shadow，JS 绘制目标 */
+static unsigned char *g_shadow;
 static unsigned long g_w, g_h, g_bpr;
-static IOSurfaceRef g_surf;
+static IOMFB g_disp;                    /* 常驻，present 时重新抓前面 */
 
 /* 行模板 + memcpy：NEON memcpy ≈ GB/s 级，逐像素循环实测只有 ~434MB/s */
 static unsigned char g_rowbuf[8192];    /* 一整行 BGRA（2048×4） */
 
-/* 锁深度：帧循环 tick_cb 顶层锁一次，binding 内不重复锁
- * （实测每帧 256 次 Lock/Unlock 是触摸帧卡顿主因） */
-static int g_fb_lock_depth;
-static void fb_lock(void)   { if (g_fb_lock_depth++ == 0) IOSurfaceLock(g_surf, 1, NULL); }
-static void fb_unlock(void) { if (g_fb_lock_depth > 0 && --g_fb_lock_depth == 0) IOSurfaceUnlock(g_surf, 1, NULL); }
-
+/* 影子缓冲为普通内存，无需 IOSurfaceLock；present 时才对前面 Lock */
 static void fb_clear(unsigned char r, unsigned char g, unsigned char b) {
     if (!g_fb) return;
-    fb_lock();
     for (unsigned long x = 0; x < g_w; x++) {
         g_rowbuf[x*4+0] = b; g_rowbuf[x*4+1] = g; g_rowbuf[x*4+2] = r; g_rowbuf[x*4+3] = 255;
     }
     unsigned long rw = g_w * 4;
     for (unsigned long y = 0; y < g_h; y++)
         memcpy(g_fb + y * g_bpr, g_rowbuf, rw);
-    fb_unlock();
 }
 
 static void fb_fill_rect(long rx, long ry, long rw, long rh,
@@ -95,7 +101,6 @@ static void fb_fill_rect(long rx, long ry, long rw, long rh,
     long x1 = (rx + rw > (long)g_w) ? (long)g_w : rx + rw;
     long y1 = (ry + rh > (long)g_h) ? (long)g_h : ry + rh;
     if (x1 <= x0 || y1 <= y0) return;
-    fb_lock();
     long w = x1 - x0;
     for (long x = x0; x < x1; x++) {
         g_rowbuf[(x - x0)*4+0] = b; g_rowbuf[(x - x0)*4+1] = g;
@@ -103,7 +108,46 @@ static void fb_fill_rect(long rx, long ry, long rw, long rh,
     }
     for (long y = y0; y < y1; y++)
         memcpy(g_fb + y * g_bpr + x0 * 4, g_rowbuf, (size_t)w * 4);
-    fb_unlock();
+}
+
+/* present：影子 → 当前前面。每次重新抓 surface（SB 提交会换面） */
+static long g_present_count;
+static void present(void) {
+    if (!g_shadow || !g_disp) return;
+    IOSurfaceRef front = NULL;
+    int rc = IOMobileFramebufferGetLayerDefaultSurface(g_disp, 0, &front);
+    if (rc != 0 || !front) {
+        static int err1;
+        if (!err1) { char b_[96]; snprintf(b_, sizeof b_, "[present] Get FAIL rc=0x%x", rc); plog(b_); err1 = 1; }
+        return;
+    }
+    g_present_count++;
+    {
+        static int first = 1;
+        if (first) {
+            char b_[160];
+            snprintf(b_, sizeof b_, "[present] first: front=%p %lux%lu bpr=%lu base=%p",
+                     front, IOSurfaceGetWidth(front), IOSurfaceGetHeight(front),
+                     IOSurfaceGetBytesPerRow(front), IOSurfaceGetBaseAddress(front));
+            plog(b_);
+            first = 0;
+        }
+        if (g_present_count % 600 == 0) {
+            char b_[64];
+            snprintf(b_, sizeof b_, "[present] count=%ld", g_present_count);
+            plog(b_);
+        }
+    }
+    unsigned long fw = IOSurfaceGetWidth(front), fh = IOSurfaceGetHeight(front);
+    unsigned long fbpr = IOSurfaceGetBytesPerRow(front);
+    unsigned char *fbase = IOSurfaceGetBaseAddress(front);
+    if (!fbase || !fw || !fh) return;
+    unsigned long rows = fh < g_h ? fh : g_h;
+    unsigned long cols = fw < g_w ? fw : g_w;
+    IOSurfaceLock(front, 1, NULL);
+    for (unsigned long y = 0; y < rows; y++)
+        memcpy(fbase + y * fbpr, g_shadow + y * g_bpr, cols * 4);
+    IOSurfaceUnlock(front, 1, NULL);
 }
 
 /* ---- 触摸事件环 ---- */
@@ -113,6 +157,23 @@ static TEv g_tev[TEV_CAP];
 static int g_tev_head, g_tev_tail;          /* head 写入位, tail 读出位 */
 static int g_tev_drops;
 static pthread_mutex_t g_tev_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* ---- 捕获语义（v4 终版）：JS 线程逐帧 present，无 hook。
+ * 已否决路线（证据见 docs/phase4-report.md）：
+ *   - 吞 SwapEnd：present 的 GetLayerDefaultSurface/IOSurfaceLock 永久等待 → 两次卡死
+ *   - present 移独立线程：写有效前面但屏幕无变化（原因未明，不追）
+ *   - layer≠0：全部 NotPrivileged
+ * 已知限制：SB 滚屏拖动期间（60fps 提交）UI 闪，根治=事件路由层（Phase⑤）。 */
+static volatile int g_capture;
+
+static void capture_set(int on) {
+    if (on != g_capture) {
+        char b_[96];
+        snprintf(b_, sizeof b_, "[cap] capture %d -> %d", g_capture, on);
+        plog(b_);
+    }
+    g_capture = on;
+}
 
 static void tev_push(uint32_t seq, uint16_t rx, uint16_t ry) {
     pthread_mutex_lock(&g_tev_mu);
@@ -211,6 +272,22 @@ static int g_tick_count;
 static int g_slow_ticks;            /* dt>20ms 的帧数（每 10s 窗口） */
 static double g_max_dt;
 
+static JSValue js_blank(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz; (void)argc; (void)argv;
+    fb_clear(0, 0, 0);
+    present();                                 /* 黑帧必须真上屏一次 */
+    capture_set(0);                            /* 然后交还主屏 */
+    return JS_UNDEFINED;
+}
+
+static JSValue js_capture(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz;
+    int on = 0;
+    if (argc >= 1) { int64_t v = 0; JS_ToInt64(ctx, &v, argv[0]); on = v ? 1 : 0; }
+    capture_set(on);
+    return JS_UNDEFINED;
+}
+
 static JSValue js_stats(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
     (void)thiz; (void)argc; (void)argv;
     pthread_mutex_lock(&g_tev_mu);
@@ -221,6 +298,7 @@ static JSValue js_stats(JSContext *ctx, JSValueConst thiz, int argc, JSValueCons
     JS_SetPropertyStr(ctx, o, "ms",   JS_NewFloat64(ctx, g_frame_ms));
     JS_SetPropertyStr(ctx, o, "ticks", JS_NewInt32(ctx, g_tick_count));
     JS_SetPropertyStr(ctx, o, "drops", JS_NewInt32(ctx, drops));
+    JS_SetPropertyStr(ctx, o, "capture", JS_NewInt32(ctx, g_capture));
     return o;
 }
 
@@ -286,10 +364,6 @@ static void run_js_file(void) {
 }
 
 /* ---- 60fps 帧循环（js 线程的 runloop timer） ---- */
-static uint64_t now_us(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
-}
 static uint64_t g_last_tick_us;
 
 static void tick_cb(CFRunLoopTimerRef timer, void *info) {
@@ -308,7 +382,8 @@ static void tick_cb(CFRunLoopTimerRef timer, void *info) {
     if (stat(SCRIPT_PATH, &st) == 0 && st.st_mtime != g_script_mtime
         && t0 / 1000000 > g_last_reload) {
         g_last_reload = t0 / 1000000;
-        plog("[js] mtime changed, reloading");
+        plog("[js] mtime changed, reloading (capture force-off)");
+        capture_set(0);
         run_js_file();
     }
 
@@ -316,10 +391,9 @@ static void tick_cb(CFRunLoopTimerRef timer, void *info) {
      * 帧级锁：整个 JS 绘制期间只 Lock 一次 */
     TEv evs[64]; int n = 0;
     while (n < 64 && tev_pop(&evs[n])) n++;
-    if (g_fb) fb_lock();
     call_frame(evs, n);
-    if (g_fb) fb_unlock();
     pump_jobs();
+    if (g_capture) present();                 /* 捕获期：JS 线程逐帧影子→前面（已知可见路径） */
 
     g_frame_ms = g_frame_ms ? (g_frame_ms * 0.9 + (double)(now_us() - t0) / 1000.0 * 0.1)
                             : (double)(now_us() - t0) / 1000.0;
@@ -337,17 +411,18 @@ static void tick_cb(CFRunLoopTimerRef timer, void *info) {
 
 /* ---- 启动 ---- */
 static int grab_fb(void) {
-    IOMFB disp = 0;
-    if (IOMobileFramebufferGetMainDisplay(&disp) != 0 || !disp) { plog("[pocketjs] GetMainDisplay FAIL"); return -1; }
-    if (IOMobileFramebufferGetLayerDefaultSurface(disp, 0, &g_surf) != 0 || !g_surf) { plog("[pocketjs] GetLayerDefaultSurface FAIL"); return -1; }
-    g_w = IOSurfaceGetWidth(g_surf);
-    g_h = IOSurfaceGetHeight(g_surf);
-    g_bpr = IOSurfaceGetBytesPerRow(g_surf);
-    g_fb = IOSurfaceGetBaseAddress(g_surf);
+    if (IOMobileFramebufferGetMainDisplay(&g_disp) != 0 || !g_disp) { plog("[pocketjs] GetMainDisplay FAIL"); return -1; }
+    IOSurfaceRef front = NULL;
+    if (IOMobileFramebufferGetLayerDefaultSurface(g_disp, 0, &front) != 0 || !front) { plog("[pocketjs] GetLayerDefaultSurface FAIL"); return -1; }
+    g_w = IOSurfaceGetWidth(front);
+    g_h = IOSurfaceGetHeight(front);
+    g_bpr = IOSurfaceGetBytesPerRow(front);
+    g_shadow = malloc(g_h * g_bpr);
+    g_fb = g_shadow;
     char b[128];
-    snprintf(b, sizeof b, "[pocketjs] fb %lux%lu bpr=%lu base=%p", g_w, g_h, g_bpr, g_fb);
+    snprintf(b, sizeof b, "[pocketjs] shadow %lux%lu bpr=%lu (%.1f MB)", g_w, g_h, g_bpr, g_h * g_bpr / 1048576.0);
     plog(b);
-    return (g_fb && g_w && g_h) ? 0 : -1;
+    return (g_shadow && g_w && g_h) ? 0 : -1;
 }
 
 static void *js_thread(void *arg) {
@@ -362,6 +437,8 @@ static void *js_thread(void *arg) {
     JS_SetPropertyStr(g_ctx, pocket, "size",     JS_NewCFunction(g_ctx, js_size, "size", 0));
     JS_SetPropertyStr(g_ctx, pocket, "getTouch", JS_NewCFunction(g_ctx, js_get_touch, "getTouch", 0));
     JS_SetPropertyStr(g_ctx, pocket, "stats",    JS_NewCFunction(g_ctx, js_stats, "stats", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "capture",  JS_NewCFunction(g_ctx, js_capture, "capture", 1));
+    JS_SetPropertyStr(g_ctx, pocket, "blank",    JS_NewCFunction(g_ctx, js_blank, "blank", 0));
     JS_SetPropertyStr(g_ctx, global, "__pocket", pocket);
     JS_FreeValue(g_ctx, global);
 
