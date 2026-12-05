@@ -8,13 +8,6 @@
   };
 
   // solid-host/node_modules/solid-js/dist/solid.js
-  function getContextId(count) {
-    const num = String(count), len = num.length - 1;
-    return sharedConfig.context.id + (len ? String.fromCharCode(96 + len) : "") + num;
-  }
-  function setHydrateContext(context) {
-    sharedConfig.context = context;
-  }
   function createSignal(value, options) {
     options = options ? Object.assign({}, signalOptions, options) : signalOptions;
     const s = {
@@ -32,12 +25,10 @@
     };
     return [readSignal.bind(s), setter];
   }
-  function createEffect(fn, value, options) {
-    runEffects = runUserEffects;
-    const c = createComputation(fn, value, false, STALE), s = SuspenseContext && useContext(SuspenseContext);
-    if (s) c.suspense = s;
-    if (!options || !options.render) c.user = true;
-    Effects ? Effects.push(c) : updateComputation(c);
+  function createRenderEffect(fn, value, options) {
+    const c = createComputation(fn, value, false, STALE);
+    if (Scheduler && Transition && Transition.running) Updates.push(c);
+    else updateComputation(c);
   }
   function untrack(fn) {
     if (!ExternalSourceConfig && Listener === null) return fn();
@@ -83,10 +74,6 @@
       Listener = Owner = null;
       return t ? t.done : void 0;
     });
-  }
-  function useContext(context) {
-    let value;
-    return Owner && Owner.context && (value = Owner.context[context.id]) !== void 0 ? value : context.defaultValue;
   }
   function readSignal() {
     const runningTransition = Transition && Transition.running;
@@ -358,28 +345,6 @@
       }
     }
   }
-  function runUserEffects(queue) {
-    let i, userLength = 0;
-    for (i = 0; i < queue.length; i++) {
-      const e = queue[i];
-      if (!e.user) runTop(e);
-      else queue[userLength++] = e;
-    }
-    if (sharedConfig.context) {
-      if (sharedConfig.count) {
-        sharedConfig.effects || (sharedConfig.effects = []);
-        sharedConfig.effects.push(...queue.slice(0, userLength));
-        return;
-      }
-      setHydrateContext();
-    }
-    if (sharedConfig.effects && (sharedConfig.done || !sharedConfig.count)) {
-      queue = [...sharedConfig.effects, ...queue];
-      userLength += sharedConfig.effects.length;
-      delete sharedConfig.effects;
-    }
-    for (i = 0; i < userLength; i++) runTop(queue[i]);
-  }
   function lookUpstream(node, ignore) {
     const runningTransition = Transition && Transition.running;
     if (runningTransition) node.tState = 0;
@@ -473,21 +438,9 @@
     });
     else runErrors(error, fns, owner);
   }
-  var sharedConfig, IS_DEV, equalFn, $PROXY, $TRACK, $DEVCOMP, signalOptions, ERROR, runEffects, STALE, PENDING, UNOWNED, Owner, Transition, Scheduler, ExternalSourceConfig, Listener, Updates, Effects, ExecCount, transPending, setTransPending, SuspenseContext, FALLBACK;
+  var IS_DEV, equalFn, $PROXY, $TRACK, $DEVCOMP, signalOptions, ERROR, runEffects, STALE, PENDING, UNOWNED, Owner, Transition, Scheduler, ExternalSourceConfig, Listener, Updates, Effects, ExecCount, transPending, setTransPending, SuspenseContext, FALLBACK;
   var init_solid = __esm({
     "solid-host/node_modules/solid-js/dist/solid.js"() {
-      sharedConfig = {
-        context: void 0,
-        registry: void 0,
-        effects: void 0,
-        done: false,
-        getContextId() {
-          return getContextId(this.context.count);
-        },
-        getNextContextId() {
-          return getContextId(this.context.count++);
-        }
-      };
       IS_DEV = false;
       equalFn = (a, b) => a === b;
       $PROXY = Symbol("solid-proxy");
@@ -523,9 +476,6 @@
   var require_solid_app = __commonJS({
     "solid-host/solid-app.js"() {
       init_solid();
-      var S = __pocket.size();
-      var W = S[0];
-      var H = S[1];
       var FONT = {
         "0": [62, 81, 73, 69, 62],
         "1": [0, 66, 127, 64, 0],
@@ -570,63 +520,6 @@
         ".": [0, 96, 96, 0, 0],
         " ": [0, 0, 0, 0, 0]
       };
-      var glyphCache = {};
-      function glyphBuf(ch, sc, fg, bg) {
-        const key = ch + "@" + sc + "@" + fg.join(",");
-        let buf = glyphCache[key];
-        if (buf) return buf;
-        const gl = FONT[ch];
-        const w = 5 * sc, h = 7 * sc;
-        buf = new Uint8Array(w * h * 4);
-        for (let i = 0; i < w * h; i++) {
-          buf[i * 4] = bg[2];
-          buf[i * 4 + 1] = bg[1];
-          buf[i * 4 + 2] = bg[0];
-          buf[i * 4 + 3] = 255;
-        }
-        const [r, g, b] = fg;
-        if (gl) {
-          for (let col = 0; col < 5; col++) {
-            const bits = gl[col];
-            for (let row = 0; row < 7; row++) {
-              if (bits >> row & 1) {
-                for (let dy = 0; dy < sc; dy++) {
-                  let off = ((row * sc + dy) * w + col * sc) * 4;
-                  for (let dx = 0; dx < sc; dx++) {
-                    buf[off] = b;
-                    buf[off + 1] = g;
-                    buf[off + 2] = r;
-                    buf[off + 3] = 255;
-                    off += 4;
-                  }
-                }
-              }
-            }
-          }
-        }
-        glyphCache[key] = buf;
-        return buf;
-      }
-      function drawText(x, y, str, fg, bg, sc) {
-        sc = sc || 1;
-        let cx = x;
-        for (const ch of String(str)) {
-          __pocket.blitBuf(cx, y, 5 * sc, 7 * sc, glyphBuf(ch, sc, fg, bg || BG));
-          cx += 6 * sc;
-        }
-      }
-      function textW(str, sc) {
-        return String(str).length * 6 * sc - sc;
-      }
-      function drawTextCentered(cx, y, str, r, g, b, sc) {
-        drawText(cx - (textW(str, sc) >> 1), y, str, r, g, b, sc);
-      }
-      function roundRect(x, y, w, h, rad, r, g, b) {
-        const rr = Math.min(rad, w >> 2, h >> 2);
-        __pocket.fillRect(x + rr, y, w - 2 * rr, h, r, g, b);
-        __pocket.fillRect(x, y + rr, rr, h - 2 * rr, r, g, b);
-        __pocket.fillRect(x + w - rr, y + rr, rr, h - 2 * rr, r, g, b);
-      }
       var BG = [10, 14, 22];
       var CARD = [22, 28, 44];
       var CARD_HI = [30, 38, 58];
@@ -640,6 +533,129 @@
       var PINK = [255, 110, 180];
       var TEXT = [240, 244, 255];
       var DIM = [122, 134, 160];
+      var SWATCHES = [ACCENT, PURPLE, GREEN, ORANGE, RED, PINK];
+      var SWATCH_NAMES = ["CYAN", "PURPLE", "GREEN", "AMBER", "RED", "PINK"];
+      var CW = 2048;
+      var CH = 1536;
+      var [devOri, setDevOri] = createSignal(3);
+      var ROT = 0;
+      var UW = CW;
+      var VH = CH;
+      var CAL = { 3: 0, 4: 180, 1: 90, 2: 270 };
+      function applyOrientation(o) {
+        const rot = CAL[o] !== void 0 ? CAL[o] : 0;
+        if (rot !== ROT) {
+          ROT = rot;
+          glyphCacheClear();
+        }
+        UW = ROT === 90 || ROT === 270 ? CH : CW;
+        VH = ROT === 90 || ROT === 270 ? CW : CH;
+      }
+      var _tx = 0;
+      var _ty = 0;
+      var _tw = 0;
+      var _th = 0;
+      function tRect(x, y, w, h) {
+        if (ROT === 0) {
+          _tx = x;
+          _ty = y;
+          _tw = w;
+          _th = h;
+          return;
+        }
+        if (ROT === 90) {
+          _tx = y;
+          _ty = UW - x - w;
+          _tw = h;
+          _th = w;
+          return;
+        }
+        if (ROT === 180) {
+          _tx = UW - x - w;
+          _ty = VH - y - h;
+          _tw = w;
+          _th = h;
+          return;
+        }
+        _tx = VH - y - h;
+        _ty = x;
+        _tw = h;
+        _th = w;
+      }
+      function invPt(px, py) {
+        if (ROT === 0) return [px, py];
+        if (ROT === 90) return [UW - py, px];
+        if (ROT === 180) return [UW - px, VH - py];
+        return [py, VH - px];
+      }
+      function fillRect(x, y, w, h, r, g, b) {
+        tRect(x, y, w, h);
+        __pocket.fillRect(_tx, _ty, _tw, _th, r, g, b);
+      }
+      var glyphCache = {};
+      function glyphCacheClear() {
+        for (const k in glyphCache) delete glyphCache[k];
+      }
+      function glyphBuf(ch, sc, fg, bg) {
+        const rot = ROT % 180;
+        const key = ch + "@" + sc + "@" + fg.join(",") + "@" + rot;
+        let buf = glyphCache[key];
+        if (buf) return buf;
+        const gl = FONT[ch];
+        let w = 5 * sc, h = 7 * sc;
+        if (rot === 90) {
+          w = 7 * sc;
+          h = 5 * sc;
+        }
+        buf = new Uint8Array(w * h * 4);
+        const put = (sx, sy) => {
+          for (let dy = 0; dy < sc; dy++) {
+            let off = ((sy + dy) * w + sx) * 4;
+            for (let dx = 0; dx < sc; dx++) {
+              buf[off] = bg[2];
+              buf[off + 1] = bg[1];
+              buf[off + 2] = bg[0];
+              buf[off + 3] = 255;
+              off += 4;
+            }
+          }
+        };
+        const [r, g, b] = fg;
+        if (gl) {
+          for (let col = 0; col < 5; col++) {
+            const bits = gl[col];
+            for (let row = 0; row < 7; row++) {
+              if (bits >> row & 1) {
+                if (rot === 0) put(col * sc, row * sc);
+                else put(row * sc, (4 - col) * sc);
+              }
+            }
+          }
+        }
+        glyphCache[key] = buf;
+        return buf;
+      }
+      function drawText(x, y, str, fg, bg, sc) {
+        sc = sc || 1;
+        let cx = x, cy = y;
+        for (const ch of String(str)) {
+          tRect(cx, cy, 5 * sc, 7 * sc);
+          __pocket.blitBuf(_tx, _ty, _tw, _th, glyphBuf(ch, sc, fg, bg));
+          cx += 6 * sc;
+        }
+      }
+      function textW(str, sc) {
+        return String(str).length * 6 * sc - sc;
+      }
+      function drawTextC(cx, y, str, fg, bg, sc) {
+        drawText(cx - (textW(str, sc) >> 1), y, str, fg, bg, sc);
+      }
+      function roundRect(x, y, w, h, rad, r, g, b) {
+        const rr = Math.min(rad, w >> 2, h >> 2);
+        fillRect(x + rr, y, w - 2 * rr, h, r, g, b);
+        fillRect(x, y + rr, rr, h - 2 * rr, r, g, b);
+        fillRect(x + w - rr, y + rr, rr, h - 2 * rr, r, g, b);
+      }
       var [count, setCount] = createSignal(0);
       var [colorIdx, setColorIdx] = createSignal(0);
       var [bright, setBright] = createSignal(70);
@@ -647,138 +663,169 @@
       var [fps, setFps] = createSignal(0);
       var [pressed, setPressed] = createSignal("");
       var CORE_VER = String(__pocket.coreVersion() || "?").toUpperCase();
-      var SWATCHES = [ACCENT, PURPLE, GREEN, ORANGE, RED, PINK];
-      var SWATCH_NAMES = ["CYAN", "PURPLE", "GREEN", "AMBER", "RED", "PINK"];
-      var L = {
-        headerH: 130,
-        card1: { x: 60, y: 170, w: 880, h: 560 },
-        card2: { x: 980, y: 170, w: 1008, h: 560 },
-        card3: { x: 60, y: 770, w: 1928, h: 700 },
-        minus: { x: 150, y: 560, w: 220, h: 150 },
-        plus: { x: 650, y: 560, w: 220, h: 150 },
-        track: { x: 1060, y: 360, w: 620, h: 36 },
-        swY: 470,
-        swX: 1040,
-        swS: 90,
-        swGap: 26,
-        toggle: { x: 1790, y: 455, w: 130, h: 76 }
-      };
+      var L = null;
+      var ptr = { down: false, x: 0, y: 0, seq: -1, fired: false, lastMs: 0, dragSlider: false };
+      var lastSeq = -1;
+      var wall = 0;
+      var frameN = 0;
+      function makeLayout(UW2, VH2) {
+        const m = 40, gap = 30;
+        const headH = 130;
+        const bodyY = headH + 40;
+        const bodyH = VH2 - bodyY - m;
+        if (UW2 >= VH2) {
+          const cw = UW2 - 2 * m - gap;
+          return {
+            mode: "L",
+            headH,
+            c1: { x: m, y: bodyY, w: cw * 0.45 | 0, h: bodyH * 0.56 | 0 },
+            c2: { x: m + (cw * 0.45 | 0) + gap, y: bodyY, w: cw * 0.55 | 0, h: bodyH * 0.56 | 0 },
+            c3: { x: m, y: bodyY + (bodyH * 0.56 | 0) + gap, w: UW2 - 2 * m, h: bodyH - (bodyH * 0.56 | 0) - gap },
+            bw: 220,
+            bh: 140
+          };
+        }
+        return {
+          mode: "P",
+          headH,
+          c1: { x: m, y: bodyY, w: UW2 - 2 * m, h: bodyH * 0.38 | 0 },
+          c2: { x: m, y: bodyY + (bodyH * 0.38 | 0) + gap, w: UW2 - 2 * m, h: bodyH * 0.34 | 0 },
+          c3: { x: m, y: bodyY + (bodyH * 0.38 | 0) + (bodyH * 0.34 | 0) + 2 * gap, w: UW2 - 2 * m, h: bodyH - (bodyH * 0.38 | 0) - (bodyH * 0.34 | 0) - 2 * gap },
+          bw: 200,
+          bh: 120
+        };
+      }
+      function cardParts(c, bw, bh) {
+        return {
+          minus: { x: c.x + 60, y: c.y + c.h - bh - 30, w: bw, h: bh },
+          plus: { x: c.x + c.w - bw - 60, y: c.y + c.h - bh - 30, w: bw, h: bh },
+          track: { x: c.x + 60, y: c.y + 170, w: Math.max(200, c.w - 340), h: 36 },
+          swX: c.x + 60,
+          swY: c.y + 300,
+          swS: Math.min(90, (c.w - 120 - 180) / 6 - 26 | 0),
+          swGap: 26,
+          toggle: { x: c.x + c.w - bw - 60, y: c.y + 300, w: Math.max(100, bw - 60), h: 76 }
+        };
+      }
       function inRect(x, y, rc) {
         return x >= rc.x && x < rc.x + rc.w && y >= rc.y && y < rc.y + rc.h;
       }
-      var ptr = { down: false, x: 0, y: 0, seq: -1, fired: false, lastMs: 0, dragSlider: false };
-      var wall = 0;
-      var frameN = 0;
-      createEffect(() => {
-        const c = count(), ci = colorIdx(), br = bright(), wOn = waveOn(), f = fps(), pr = pressed();
+      function hit(x, y) {
+        if (inRect(x, y, P.minus)) return "minus";
+        if (inRect(x, y, P.plus)) return "plus";
+        if (inRect(x, y, P.toggle)) return "toggle";
+        for (let i = 0; i < SWATCHES.length; i++) {
+          const sx = P.swX + i * (P.swS + P.swGap);
+          if (x >= sx && x < sx + P.swS && y >= P.swY && y < P.swY + P.swS) return "swatch" + i;
+        }
+        return null;
+      }
+      var P = null;
+      createRenderEffect(() => {
+        const c = count(), ci = colorIdx(), f = fps(), pr = pressed(), wOn = waveOn();
+        if (!L || !P) return;
         const accent = SWATCHES[ci];
-        __pocket.clear(BG[0], BG[1], BG[2]);
+        fillRect(0, 0, UW, VH, BG[0], BG[1], BG[2]);
         drawText(60, 42, "POCKETJS", TEXT, BG, 6);
         drawText(60, 96, "CORE:" + CORE_VER, ACCENT_DIM, BG, 3);
-        __pocket.fillRect(60, 118, W - 120, 2, BORDER[0], BORDER[1], BORDER[2]);
+        fillRect(60, L.headH - 12, UW - 120, 2, BORDER[0], BORDER[1], BORDER[2]);
         const fs = "FPS:" + Math.round(f);
-        drawText(W - 60 - textW(fs, 4), 46, fs, DIM, BG, 4);
+        drawText(UW - 60 - textW(fs, 4), 46, fs, DIM, BG, 4);
         const dot = f > 50 ? GREEN : f > 25 ? ORANGE : RED;
-        roundRect(W - 60 - textW(fs, 4) - 44, 48, 26, 26, 8, dot[0], dot[1], dot[2]);
-        const c1 = L.card1;
+        roundRect(UW - 60 - textW(fs, 4) - 44, 48, 26, 26, 8, dot[0], dot[1], dot[2]);
+        const c1 = L.c1;
         roundRect(c1.x, c1.y, c1.w, c1.h, 28, CARD[0], CARD[1], CARD[2]);
-        __pocket.fillRect(c1.x, c1.y, c1.w, 3, BORDER[0], BORDER[1], BORDER[2]);
+        fillRect(c1.x, c1.y, c1.w, 3, BORDER[0], BORDER[1], BORDER[2]);
         drawText(c1.x + 44, c1.y + 40, "COUNTER", DIM, CARD, 4);
-        const cs = String(c);
-        drawTextCentered(c1.x + c1.w / 2, c1.y + 150, cs, TEXT, CARD, 16);
-        drawText(c1.x + 90, c1.y + 300, "CORE ENGINE", ACCENT_DIM, CARD, 2);
-        __pocket.coreGradient(c1.x + 90, c1.y + 340, 700, 44);
-        const minusRect = { x: c1.x + 90, y: c1.y + 390, w: 220, h: 140 };
-        const plusRect = { x: c1.x + c1.w - 310, y: c1.y + 390, w: 220, h: 140 };
+        drawTextC(c1.x + c1.w / 2, c1.y + 100, String(c), TEXT, CARD, L.mode === "L" ? 16 : 12);
+        drawText(c1.x + 44, c1.y + c1.h - 60, "CORE ENGINE", ACCENT_DIM, CARD, 2);
+        fillRect(c1.x + 260, c1.y + c1.h - 64, Math.max(100, c1.w - 320), 40, ACCENT_DIM[0], ACCENT_DIM[1], ACCENT_DIM[2]);
         const mAct = pr === "minus", pAct = pr === "plus";
         roundRect(
-          minusRect.x,
-          minusRect.y,
-          minusRect.w,
-          minusRect.h,
+          P.minus.x,
+          P.minus.y,
+          P.minus.w,
+          P.minus.h,
           22,
           mAct ? ACCENT_DIM[0] : CARD_HI[0],
           mAct ? ACCENT_DIM[1] : CARD_HI[1],
           mAct ? ACCENT_DIM[2] : CARD_HI[2]
         );
         roundRect(
-          plusRect.x,
-          plusRect.y,
-          plusRect.w,
-          plusRect.h,
+          P.plus.x,
+          P.plus.y,
+          P.plus.w,
+          P.plus.h,
           22,
           pAct ? ACCENT_DIM[0] : CARD_HI[0],
           pAct ? ACCENT_DIM[1] : CARD_HI[1],
           pAct ? ACCENT_DIM[2] : CARD_HI[2]
         );
-        drawTextCentered(minusRect.x + minusRect.w / 2, minusRect.y + 48, "-", mAct ? BG : TEXT, mAct ? ACCENT_DIM : CARD_HI, 8);
-        drawTextCentered(plusRect.x + plusRect.w / 2, plusRect.y + 48, "+", pAct ? BG : TEXT, pAct ? ACCENT_DIM : CARD_HI, 8);
-        const c2 = L.card2;
+        drawTextC(P.minus.x + P.minus.w / 2, P.minus.y + P.minus.h / 2 - 28, "-", TEXT, mAct ? ACCENT_DIM : CARD_HI, 8);
+        drawTextC(P.plus.x + P.plus.w / 2, P.plus.y + P.plus.h / 2 - 28, "+", TEXT, pAct ? ACCENT_DIM : CARD_HI, 8);
+        const c2 = L.c2;
         roundRect(c2.x, c2.y, c2.w, c2.h, 28, CARD[0], CARD[1], CARD[2]);
-        __pocket.fillRect(c2.x, c2.y, c2.w, 3, BORDER[0], BORDER[1], BORDER[2]);
+        fillRect(c2.x, c2.y, c2.w, 3, BORDER[0], BORDER[1], BORDER[2]);
         drawText(c2.x + 44, c2.y + 40, "CONTROLS", DIM, CARD, 4);
-        drawText(c2.x + 44, c2.y + 130, "BRIGHTNESS", TEXT, CARD, 3);
-        const tr = L.track;
-        const trY = c2.y + 210;
-        roundRect(tr.x, trY, tr.w, tr.h, 16, 14, 18, 30);
-        const fillW = (tr.w - 8) * br / 100 | 0;
-        if (fillW > 4) roundRect(tr.x + 4, trY + 4, fillW, tr.h - 8, 12, accent[0], accent[1], accent[2]);
+        drawText(c2.x + 44, c2.y + 120, "BRIGHTNESS", TEXT, CARD, 3);
+        const tr = P.track;
+        roundRect(tr.x, tr.y, tr.w, tr.h, 16, 14, 18, 30);
+        const fillW = (tr.w - 8) * bright() / 100 | 0;
+        if (fillW > 4) roundRect(tr.x + 4, tr.y + 4, fillW, tr.h - 8, 12, accent[0], accent[1], accent[2]);
         const knobX = tr.x + 4 + fillW - 30;
-        roundRect(knobX, trY - 26, 60, tr.h + 52, 16, TEXT[0], TEXT[1], TEXT[2]);
-        drawText(tr.x + tr.w + 26, trY - 6, String(br), DIM, CARD, 4);
-        drawText(c2.x + 44, c2.y + 330, "ACCENT", TEXT, CARD, 3);
+        roundRect(knobX, tr.y - 26, 60, tr.h + 52, 16, TEXT[0], TEXT[1], TEXT[2]);
+        drawText(tr.x + tr.w + 26, tr.y - 6, String(bright()), DIM, CARD, 4);
+        drawText(c2.x + 44, c2.y + 260, "ACCENT", TEXT, CARD, 3);
         for (let i = 0; i < SWATCHES.length; i++) {
-          const sx = c2.x + 44 + i * (L.swS + L.swGap);
-          const sy = c2.y + 400;
+          const sx = P.swX + i * (P.swS + P.swGap), sy = P.swY;
           const sel = i === ci;
           if (sel) {
-            roundRect(sx - 8, sy - 8, L.swS + 16, L.swS + 16, 14, TEXT[0], TEXT[1], TEXT[2]);
-            drawText(sx - 8, sy + L.swS + 14, SWATCH_NAMES[i], TEXT, CARD, 2);
+            roundRect(sx - 8, sy - 8, P.swS + 16, P.swS + 16, 14, TEXT[0], TEXT[1], TEXT[2]);
+            drawText(sx - 8, sy + P.swS + 14, SWATCH_NAMES[i], TEXT, CARD, 2);
           }
-          roundRect(sx, sy, L.swS, L.swS, 14, SWATCHES[i][0], SWATCHES[i][1], SWATCHES[i][2]);
+          roundRect(sx, sy, P.swS, P.swS, 14, SWATCHES[i][0], SWATCHES[i][1], SWATCHES[i][2]);
         }
-        const tg = L.toggle;
-        drawText(L.toggle.x + 8, L.toggle.y - 44, "WAVE", TEXT, CARD, 3);
-        roundRect(tg.x, tg.y, tg.w, tg.h, 36, wOn ? ACCENT_DIM[0] : 14, wOn ? ACCENT_DIM[1] : 18, wOn ? ACCENT_DIM[2] : 30);
-        const knobTX = wOn ? tg.x + tg.w - 70 : tg.x + 10;
-        roundRect(knobTX, tg.y + 8, 64, tg.h - 16, 26, TEXT[0], TEXT[1], TEXT[2]);
-        const c3 = L.card3;
+        const tg = P.toggle;
+        drawText(tg.x + 8, tg.y - 44, "WAVE", TEXT, CARD, 3);
+        roundRect(tg.x, tg.y, tg.w, tg.h, 30, wOn ? ACCENT_DIM[0] : 14, wOn ? ACCENT_DIM[1] : 18, wOn ? ACCENT_DIM[2] : 30);
+        const knobTX = wOn ? tg.x + tg.w - 64 : tg.x + 8;
+        roundRect(knobTX, tg.y + 8, tg.h - 16, tg.h - 16, 24, TEXT[0], TEXT[1], TEXT[2]);
+        const c3 = L.c3;
         roundRect(c3.x, c3.y, c3.w, c3.h, 28, CARD[0], CARD[1], CARD[2]);
-        __pocket.fillRect(c3.x, c3.y, c3.w, 3, BORDER[0], BORDER[1], BORDER[2]);
+        fillRect(c3.x, c3.y, c3.w, 3, BORDER[0], BORDER[1], BORDER[2]);
         drawText(c3.x + 44, c3.y + 40, "WAVE / 60FPS", DIM, CARD, 4);
         const phase = wall / 16.7 * 0.045;
-        const base = c3.y + 400;
-        const amp = 170;
+        const base = c3.y + c3.h * 0.55, amp = c3.h * 0.28;
         for (let i = 0; i < 3; i++) {
           const col = i === 0 ? accent : i === 1 ? PURPLE : DIM;
           const a2 = amp * (1 - i * 0.28);
           const ph = phase * (1 + i * 0.35) + i * 2.1;
           for (let x = 0; x < c3.w - 88; x += 6) {
             const yy = base + Math.sin(x * 0.011 + ph) * a2 * (wOn ? 1 : 0.12) + Math.sin(x * 4e-3 + ph * 0.6) * a2 * 0.3;
-            __pocket.fillRect(c3.x + 44 + x, yy - 2, 4, 5, col[0], col[1], col[2]);
+            fillRect(c3.x + 44 + x, yy - 2, 4, 5, col[0], col[1], col[2]);
           }
         }
       });
-      function hit(x, y) {
-        const c1 = L.card1;
-        if (inRect(x, y, { x: c1.x + 90, y: c1.y + 390, w: 220, h: 140 })) return "minus";
-        if (inRect(x, y, { x: c1.x + c1.w - 310, y: c1.y + 390, w: 220, h: 140 })) return "plus";
-        const tg = L.toggle;
-        if (inRect(x, y, tg)) return "toggle";
-        for (let i = 0; i < SWATCHES.length; i++) {
-          const sx = L.card2.x + 44 + i * (L.swS + L.swGap), sy = L.card2.y + 400;
-          if (x >= sx && x < sx + L.swS && y >= sy && y < sy + L.swS) return "swatch" + i;
-        }
-        return null;
-      }
-      var lastSeq = -1;
       globalThis.__frame = function(evs) {
         wall += 16.7;
+        const o = __pocket.orientation();
+        if (o !== devOri()) {
+          setDevOri(o);
+          applyOrientation(o);
+        }
+        if (L === null || L.vw !== UW || L.vh !== VH) {
+          L = makeLayout(UW, VH);
+          L.vw = UW;
+          L.vh = VH;
+          L.parts = cardParts(L.c1, L.bw, L.bh);
+        }
         if ((frameN++ & 15) === 0) setFps(__pocket.stats().fps);
+        P = L.parts;
         for (let i = 0; i < evs.length; i++) {
           const e = evs[i];
-          ptr.x = e.rx / 65535 * W;
-          ptr.y = e.ry / 65535 * H;
+          const v = invPt(e.rx / 65535 * CW, e.ry / 65535 * CH);
+          ptr.x = v[0];
+          ptr.y = v[1];
           ptr.lastMs = wall;
           if (e.seq !== lastSeq) {
             lastSeq = e.seq;
@@ -804,14 +851,13 @@
               setPressed(h);
             }
           } else if (ptr.down) {
-            const tr = L.track;
-            const trY = L.card2.y + 210;
-            if ((ptr.dragSlider || inRect(ptr.x, ptr.y, { x: tr.x - 40, y: trY - 60, w: tr.w + 80, h: tr.h + 120 })) && !ptr.fired) {
+            const tr = P.track;
+            if ((ptr.dragSlider || inRect(ptr.x, ptr.y, { x: tr.x - 40, y: tr.y - 60, w: tr.w + 80, h: tr.h + 120 })) && !ptr.fired) {
               ptr.dragSlider = true;
-              let v = (ptr.x - tr.x - 4) / (tr.w - 8) * 100 | 0;
-              if (v < 0) v = 0;
-              if (v > 100) v = 100;
-              setBright(v);
+              let v2 = (ptr.x - tr.x - 4) / (tr.w - 8) * 100 | 0;
+              if (v2 < 0) v2 = 0;
+              if (v2 > 100) v2 = 100;
+              setBright(v2);
               setPressed("slider");
             }
           }
@@ -824,7 +870,6 @@
           ptr.down = false;
           setPressed("");
         }
-        __pocket.markDirty();
       };
     }
   });

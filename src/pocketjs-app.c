@@ -70,6 +70,11 @@ extern void pocket_gradient(int n, unsigned char *out);
 #define SHADOW_BPR (SHADOW_W * 4)
 static unsigned char *g_shadow;
 static long g_view_w = 1024, g_view_h = 768;   /* 点尺寸（横屏） */
+static unsigned long g_w = SHADOW_W, g_h = SHADOW_H, g_bpr = SHADOW_BPR;  /* 当前几何（随旋转变） */
+static int g_rebuild;                           /* 旋转后请求重建 */
+static unsigned char *g_pbuf[2];                /* 呈现缓冲（CA 读，JS 不碰） */
+static int g_pcur;
+static unsigned long g_pframe;
 
 static FILE *g_log;
 static void plog(const char *m) {
@@ -79,9 +84,9 @@ static void plog(const char *m) {
 
 static void fb_clear(unsigned char r, unsigned char g, unsigned char b) {
     if (!g_shadow) return;
-    for (unsigned long y = 0; y < SHADOW_H; y++) {
-        unsigned char *row = g_shadow + y * SHADOW_BPR;
-        for (unsigned long x = 0; x < SHADOW_W; x++) {
+    for (unsigned long y = 0; y < g_h; y++) {
+        unsigned char *row = g_shadow + y * g_bpr;
+        for (unsigned long x = 0; x < g_w; x++) {
             row[x*4+0] = b; row[x*4+1] = g; row[x*4+2] = r; row[x*4+3] = 255;
         }
     }
@@ -90,16 +95,16 @@ static void fb_clear(unsigned char r, unsigned char g, unsigned char b) {
 static void fb_fill_rect(long rx, long ry, long rw, long rh,
                          unsigned char r, unsigned char g, unsigned char b) {
     long x0 = rx < 0 ? 0 : rx, y0 = ry < 0 ? 0 : ry;
-    long x1 = (rx + rw > SHADOW_W) ? SHADOW_W : rx + rw;
-    long y1 = (ry + rh > SHADOW_H) ? SHADOW_H : ry + rh;
+    long x1 = (rx + rw > (long)g_w) ? (long)g_w : rx + rw;
+    long y1 = (ry + rh > (long)g_h) ? (long)g_h : ry + rh;
     if (x1 <= x0 || y1 <= y0) return;
-    static unsigned char rowbuf[SHADOW_W * 4];
+    static unsigned char rowbuf[2048 * 4];   /* 最大行宽（横屏 2048） */
     for (long x = x0; x < x1; x++) {
         rowbuf[(x - x0)*4+0] = b; rowbuf[(x - x0)*4+1] = g;
         rowbuf[(x - x0)*4+2] = r; rowbuf[(x - x0)*4+3] = 255;
     }
     for (long y = y0; y < y1; y++)
-        memcpy(g_shadow + y * SHADOW_BPR + x0 * 4, rowbuf, (size_t)(x1 - x0) * 4);
+        memcpy(g_shadow + y * g_bpr + x0 * 4, rowbuf, (size_t)(x1 - x0) * 4);
 }
 
 /* ---- 触摸事件环 ---- */
@@ -133,6 +138,8 @@ static JSRuntime *g_rt;
 static JSContext *g_ctx;
 static double g_fps, g_frame_ms;
 static int g_tick_count;
+static uint64_t g_draw_us, g_present_us;
+static long g_draw_n, g_present_n;
 
 static JSValue js_clear(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
     (void)thiz;
@@ -155,8 +162,8 @@ static JSValue js_fill_rect(JSContext *ctx, JSValueConst thiz, int argc, JSValue
 static JSValue js_size(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
     (void)thiz; (void)argc; (void)argv;
     JSValue arr = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, arr, 0, JS_NewInt32(ctx, SHADOW_W));
-    JS_SetPropertyUint32(ctx, arr, 1, JS_NewInt32(ctx, SHADOW_H));
+    JS_SetPropertyUint32(ctx, arr, 0, JS_NewInt32(ctx, (int32_t)g_w));
+    JS_SetPropertyUint32(ctx, arr, 1, JS_NewInt32(ctx, (int32_t)g_h));
     return arr;
 }
 
@@ -202,8 +209,8 @@ static JSValue js_core_gradient(JSContext *ctx, JSValueConst thiz, int argc, JSV
     JS_ToUint32(ctx, &h, argv[3]);
     if (w == 0 || h == 0) return JS_UNDEFINED;
     long x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
-    long x1 = (x + (int64_t)w > SHADOW_W) ? SHADOW_W : x + (int64_t)w;
-    long y1 = (y + (int64_t)h > SHADOW_H) ? SHADOW_H : y + (int64_t)h;
+    long x1 = (x + (int64_t)w > (long)g_w) ? (long)g_w : x + (int64_t)w;
+    long y1 = (y + (int64_t)h > (long)g_h) ? (long)g_h : y + (int64_t)h;
     if (x1 <= x0 || y1 <= y0) return JS_UNDEFINED;
     long cw = x1 - x0, ch = y1 - y0;
     static unsigned char *grad;
@@ -211,13 +218,26 @@ static JSValue js_core_gradient(JSContext *ctx, JSValueConst thiz, int argc, JSV
     if (grad_n < cw) { grad = realloc(grad, (size_t)cw); grad_n = cw; }
     pocket_gradient((int)cw, grad);
     for (long ry = 0; ry < ch; ry++) {
-        unsigned char *row = g_shadow + (size_t)(y0 + ry) * SHADOW_BPR + (size_t)x0 * 4;
+        unsigned char *row = g_shadow + (size_t)(y0 + ry) * g_bpr + (size_t)x0 * 4;
         for (long rx = 0; rx < cw; rx++) {
             unsigned char v = grad[(rx + (ry * 7)) % cw];
             row[rx*4+0] = v; row[rx*4+1] = v; row[rx*4+2] = v; row[rx*4+3] = 255;
         }
     }
     return JS_UNDEFINED;
+}
+
+/* orientation()：UIDevice.orientation（1=竖 2=倒竖 3/4=横） */
+static JSValue js_orientation(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz; (void)argc; (void)argv;
+    id dev = objc_msgSend(objc_getClass("UIDevice"), sel_registerName("currentDevice"));
+    long o = (long)objc_msgSend(dev, sel_registerName("orientation"));
+    return JS_NewInt32(ctx, (int32_t)o);
+}
+
+static JSValue js_mark_dirty(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz; (void)argc; (void)argv; (void)ctx;
+    return JS_UNDEFINED;   /* app 形态：每帧 present，无需脏标记 */
 }
 
 static JSValue js_stats(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
@@ -267,15 +287,15 @@ static JSValue js_blit_buf(JSContext *ctx, JSValueConst thiz, int argc, JSValueC
     if ((uint64_t)w * h * 4 > size) return JS_UNDEFINED;
 
     long sx0 = x < 0 ? 0 : x, sy0 = y < 0 ? 0 : y;
-    long sx1 = (x + (int64_t)w > SHADOW_W) ? SHADOW_W : x + (int64_t)w;
-    long sy1 = (y + (int64_t)h > SHADOW_H) ? SHADOW_H : y + (int64_t)h;
+    long sx1 = (x + (int64_t)w > (long)g_w) ? (long)g_w : x + (int64_t)w;
+    long sy1 = (y + (int64_t)h > (long)g_h) ? (long)g_h : y + (int64_t)h;
     if (sx1 <= sx0 || sy1 <= sy0) return JS_UNDEFINED;
     long skip_x = sx0 - x, skip_y = sy0 - y;
     long cw = sx1 - sx0, chh = sy1 - sy0;
 
     for (long ry = 0; ry < chh; ry++) {
         const uint8_t *src = buf + (size_t)((skip_y + ry) * (long)w + skip_x) * 4;
-        uint8_t *dst = g_shadow + (size_t)(sy0 + ry) * SHADOW_BPR + (size_t)sx0 * 4;
+        uint8_t *dst = g_shadow + (size_t)(sy0 + ry) * g_bpr + (size_t)sx0 * 4;
         memcpy(dst, src, (size_t)cw * 4);
     }
     return JS_UNDEFINED;
@@ -348,23 +368,31 @@ static uint64_t now_us_(void) {
 
 static void render_and_present(void) {
     if (!g_shadow) return;
-    /* 影子 → CGImage → layer.contents（CA 提交到自己的合成面） */
-    CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, g_shadow,
-            (size_t)SHADOW_H * SHADOW_BPR, NULL);
+    /* 呈现缓冲拷贝：CA 异步读 pbuf，永不与 JS 绘制撞车（闪屏根因） */
+    unsigned char *pb = g_pbuf[g_pcur];
+    memcpy(pb, g_shadow, (size_t)g_h * g_bpr);
+    CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, pb,
+            (size_t)g_h * g_bpr, NULL);
     if (!prov) return;
     /* BGRA bytes = LE uint32 AARRGGBB → NoneSkipFirst|32Little（X=A 忽略） */
-    CGImageRef img = CGImageCreate(SHADOW_W, SHADOW_H, 8, 32, SHADOW_BPR, g_cs,
-            6 | 8192 /* NoneSkipFirst | 32Little（SDK CGImage.h:36 实锤） */, prov, NULL, 0, 0);
+    CGImageRef img = CGImageCreate(g_w, g_h, 8, 32, g_bpr, g_cs,
+            2 | 8192 /* PremultipliedFirst | 32Little（iOS 规范 BGRA；A=255 预乘恒等；NoneSkipFirst 在 CA 路径错序实证） */, prov, NULL, 0, 0);
     CGDataProviderRelease(prov);
     if (!img) return;
     id layer = objc_msgSend(g_view, sel_registerName("layer"));
     objc_msgSend(layer, sel_registerName("setContents:"), (id)img);
     CGImageRelease(img);
+    g_pcur ^= 1;
 }
 
 static void tick_cb(id self, SEL _cmd, id timer) {
     (void)self; (void)_cmd; (void)timer;
     uint64_t t0 = now_us_();
+    if (g_rebuild) {                          /* 旋转重建：清屏 + 置脏（缓冲按最大值预分配免 realloc） */
+        memset(g_shadow, 10, (size_t)SHADOW_H * SHADOW_BPR);
+        for (int i = 0; i < 2; i++) memset(g_pbuf[i], 10, (size_t)SHADOW_H * SHADOW_BPR);
+        g_rebuild = 0;
+    }
     /* 帧转储旗标（自截屏回路） */
     if ((g_tick_count & 63) == 0) {
         struct stat dst;
@@ -400,14 +428,26 @@ static void tick_cb(id self, SEL _cmd, id timer) {
     uint64_t td0 = now_us_();
     call_frame(evs, n);
     pump_jobs();
+    g_draw_us += now_us_() - td0;
+    g_draw_n++;
+    uint64_t tp0 = now_us_();
     render_and_present();
+    g_present_us += now_us_() - tp0;
+    g_present_n++;
     uint64_t t1 = now_us_();
     g_frame_ms = g_frame_ms ? (g_frame_ms * 0.9 + (double)(t1 - td0) / 1000.0 * 0.1)
                             : (double)(t1 - td0) / 1000.0;
     g_tick_count++;
+    if (g_tick_count % 120 == 0) {
+        id dev = objc_msgSend(objc_getClass("UIDevice"), sel_registerName("currentDevice"));
+        char b_[80];
+        snprintf(b_, sizeof b_, "[ori] %ld", (long)objc_msgSend(dev, sel_registerName("orientation")));
+        plog(b_);
+    }
     if (g_tick_count % 600 == 0) {
         char b[160];
-        snprintf(b, sizeof b, "[fps] %.1f fps, frame %.2f ms, ticks=%d", g_fps, g_frame_ms, g_tick_count);
+        snprintf(b, sizeof b, "[fps] %.1f fps frame %.2fms ticks=%d | draw=%.2fms present=%.2fms(%ld)", g_fps, g_frame_ms, g_tick_count, g_draw_n ? g_draw_us / 1000.0 / g_draw_n : 0.0, g_present_n ? g_present_us / 1000.0 / g_present_n : 0.0, g_present_n);
+        g_draw_us = g_present_us = 0; g_draw_n = g_present_n = 0;
         plog(b);
     }
 }
@@ -427,6 +467,22 @@ static void touches_common(id self, SEL _cmd, id touches, id event, int is_begin
     tev_push(g_touch_seq, (uint16_t)rx, (uint16_t)ry);
 }
 
+/* 旋转感知：bounds 变了 → 更新点尺寸 + 请求几何重建（pixel = point × 2） */
+static void jsv_layout(id self, SEL _cmd) {
+    CGRect (*bf)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
+    CGRect b = bf(self, sel_registerName("bounds"));
+    if (b.s.w <= 0 || b.s.h <= 0) return;
+    long pw = (long)(b.s.w * 2.0), ph = (long)(b.s.h * 2.0);
+    if (pw != (long)g_w || ph != (long)g_h) {
+        g_view_w = (long)b.s.w; g_view_h = (long)b.s.h;
+        g_w = (unsigned long)pw; g_h = (unsigned long)ph; g_bpr = g_w * 4;
+        g_rebuild = 1;
+        char b_[96];
+        snprintf(b_, sizeof b_, "[rot] %ldx%ld pts -> %lux%lu px", (long)b.s.w, (long)b.s.h, g_w, g_h);
+        plog(b_);
+    }
+}
+
 static void tv_beg(id self, SEL _cmd, id touches, id ev) { touches_common(self, _cmd, touches, ev, 1); }
 static void tv_mov(id self, SEL _cmd, id touches, id ev) { touches_common(self, _cmd, touches, ev, 0); }
 static void tv_end(id self, SEL _cmd, id touches, id ev) { touches_common(self, _cmd, touches, ev, 0); }
@@ -441,8 +497,13 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     SEL makeKey = sel_registerName("makeKeyAndVisible");
 
     /* 影子 */
-    g_shadow = malloc((size_t)SHADOW_H * SHADOW_BPR);
+    g_shadow = malloc((size_t)SHADOW_H * SHADOW_BPR);   /* 上限：横屏 12.6MB（竖屏同样装得下） */
     if (!g_shadow) { plog("[pjsapp] FATAL: shadow malloc"); return nil; }
+    for (int i = 0; i < 2; i++) {
+        g_pbuf[i] = malloc((size_t)SHADOW_H * SHADOW_BPR);
+        if (!g_pbuf[i]) { plog("[pjsapp] FATAL: pbuf malloc"); return nil; }
+        memset(g_pbuf[i], 10, (size_t)SHADOW_H * SHADOW_BPR);
+    }
     fb_clear(10, 14, 22);
 
     /* 窗口：横屏锁定的点尺寸 */
@@ -455,6 +516,7 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     class_addMethod(vcCls, sel_registerName("touchesBegan:withEvent:"), (IMP)tv_beg, "v@:@@");
     class_addMethod(vcCls, sel_registerName("touchesMoved:withEvent:"), (IMP)tv_mov, "v@:@@");
     class_addMethod(vcCls, sel_registerName("touchesEnded:withEvent:"), (IMP)tv_end, "v@:@@");
+    class_addMethod(vcCls, sel_registerName("layoutSubviews"), (IMP)jsv_layout, "v@:");
     objc_registerClassPair(vcCls);
     g_view = objc_msgSend(objc_msgSend((id)vcCls, sel_registerName("alloc")),
                           sel_registerName("initWithFrame:"), screen);
@@ -481,12 +543,22 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     JS_SetPropertyStr(g_ctx, pocket, "blank",    JS_NewCFunction(g_ctx, js_blank, "blank", 0));
     JS_SetPropertyStr(g_ctx, pocket, "capture",  JS_NewCFunction(g_ctx, js_capture, "capture", 1));
     JS_SetPropertyStr(g_ctx, pocket, "blitBuf",  JS_NewCFunction(g_ctx, js_blit_buf, "blitBuf", 5));
+    JS_SetPropertyStr(g_ctx, pocket, "markDirty", JS_NewCFunction(g_ctx, js_mark_dirty, "markDirty", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "orientation", JS_NewCFunction(g_ctx, js_orientation, "orientation", 0));
     JS_SetPropertyStr(g_ctx, pocket, "coreVersion", JS_NewCFunction(g_ctx, js_core_version, "coreVersion", 0));
     JS_SetPropertyStr(g_ctx, pocket, "coreAdd",  JS_NewCFunction(g_ctx, js_core_add, "coreAdd", 2));
     JS_SetPropertyStr(g_ctx, pocket, "coreGradient", JS_NewCFunction(g_ctx, js_core_gradient, "coreGradient", 4));
     JS_SetPropertyStr(g_ctx, global, "__pocket", pocket);
     JS_FreeValue(g_ctx, global);
 
+    {
+        id dev = objc_msgSend(objc_getClass("UIDevice"), sel_registerName("currentDevice"));
+        objc_msgSend(dev, sel_registerName("beginGeneratingDeviceOrientationNotifications"));
+        char b_[80];
+        snprintf(b_, sizeof b_, "[init] orientation=%ld",
+                 (long)objc_msgSend(dev, sel_registerName("orientation")));
+        plog(b_);
+    }
     struct stat st;
     if (stat(SCRIPT_PATH, &st) == 0) g_script_mtime = st.st_mtime;
     run_js_file();

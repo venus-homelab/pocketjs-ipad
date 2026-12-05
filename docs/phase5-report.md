@@ -94,3 +94,17 @@ SpringBoard 合成打架——单独 App 形态下**全部不再需要**。相�
   与名称一致
 - 教训：枚举常量一律 grep SDK 头文件取真值，不凭记忆写数值（原则 6：
   能力自述不可信必须实测——连自己写的常量也一样）
+
+## 八、Phase⑥ 进行中（2026-12-05 晚）
+
+- **像素格式终审**：iOS 10 armv7 CA 路径上 `NoneSkipFirst|32Little` 会静默错序
+  （红条显示为黄，A 字节被当 G 读）——正确格式 =
+  **`kCGImageAlphaPremultipliedFirst | kCGImageByteOrder32Little` (2|8192)**。
+  换上后竖屏布局立即出现（此前所有"黑屏/黄屏"系列的隐藏因素之一）。
+- **旋转**：orientation 事件链已通（beginGenerating + UIDevice.orientation 轮询，
+  [ori] 1/4/2/3 实测变化）；JS 自绘旋转 v4（tRect 虚拟→物理映射 + 触摸逆变换 +
+  旋转字形缓存）已实现；用户确认**竖屏布局已出现**。
+- **遗留 bug（明日首个）**：竖屏下 CONTROLS 卡内容（滑条）错位到 COUNTER 卡——
+  portrait 卡片矩形与卡内元件推导（cardParts）的几何未对齐。
+- **性能**：present=25ms/帧（CGImage 12.6MB 上传）为当前帧率上限（~27fps），
+  根治候选：EAGL/GL（需 AGX entitlements 实验）或降半分辨率——清单待排。
