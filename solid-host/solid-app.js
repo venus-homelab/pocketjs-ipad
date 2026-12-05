@@ -95,30 +95,34 @@ function glyphCacheClear() { for (const k in glyphCache) delete glyphCache[k]; }
 
 function glyphBuf(ch, sc, fg, bg) {
   const rot = ROT % 180;                          /* 0 或 90（180 用 0 的位图） */
-  const key = ch + "@" + sc + "@" + fg.join(",") + "@" + rot;
+  /* key 必须含 bg：-/+ 按钮按下态 bg 会变，漏了会撞缓存 */
+  const key = ch + "@" + sc + "@" + fg.join(",") + "@" + bg.join(",") + "@" + rot;
   let buf = glyphCache[key];
   if (buf) return buf;
   const gl = FONT[ch];
   let w = 5 * sc, h = 7 * sc;
   if (rot === 90) { w = 7 * sc; h = 5 * sc; }
   buf = new Uint8Array(w * h * 4);
-  const put = (sx, sy) => {   /* 在（可能已旋转的）字形位图内画 sc×sc 块 */
+  /* 背景：整个字形位图填 bg（杜绝 alpha=0 透明洞），前景位画 fg（v3 语义,v4 曾写反） */
+  for (let i = 0; i < w * h; i++) {
+    buf[i*4] = bg[2]; buf[i*4+1] = bg[1]; buf[i*4+2] = bg[0]; buf[i*4+3] = 255;
+  }
+  const putF = (sx, sy) => {   /* 在（可能已旋转的）字形位图内画 sc×sc 前景块 */
     for (let dy = 0; dy < sc; dy++) {
       let off = ((sy + dy) * w + sx) * 4;
       for (let dx = 0; dx < sc; dx++) {
-        buf[off] = bg[2]; buf[off+1] = bg[1]; buf[off+2] = bg[0]; buf[off+3] = 255;
+        buf[off] = fg[2]; buf[off+1] = fg[1]; buf[off+2] = fg[0]; buf[off+3] = 255;
         off += 4;
       }
     }
   };
-  const [r, g, b] = fg;
   if (gl) {
     for (let col = 0; col < 5; col++) {
       const bits = gl[col];
       for (let row = 0; row < 7; row++) {
         if ((bits >> row) & 1) {
-          if (rot === 0) put(col * sc, row * sc);
-          else put(row * sc, (4 - col) * sc);   /* 90°：列↔行互换镜像 */
+          if (rot === 0) putF(col * sc, row * sc);
+          else putF(row * sc, (4 - col) * sc);   /* 90°：与 tRect 同向（视觉逆时针） */
         }
       }
     }
@@ -199,8 +203,8 @@ function inRect(x, y, rc) {
   return x >= rc.x && x < rc.x + rc.w && y >= rc.y && y < rc.y + rc.h;
 }
 function hit(x, y) {
-  if (inRect(x, y, P.minus)) return "minus";
-  if (inRect(x, y, P.plus)) return "plus";
+  if (inRect(x, y, PB.minus)) return "minus";
+  if (inRect(x, y, PB.plus)) return "plus";
   if (inRect(x, y, P.toggle)) return "toggle";
   for (let i = 0; i < SWATCHES.length; i++) {
     const sx = P.swX + i * (P.swS + P.swGap);
@@ -209,7 +213,8 @@ function hit(x, y) {
   return null;
 }
 
-let P = null;   /* 卡内元件几何（虚拟空间） */
+let P = null;    /* CONTROLS 卡（c2）元件几何：track/swatch/toggle */
+let PB = null;   /* COUNTER 卡（c1）元件几何：minus/plus */
 
 createRenderEffect(() => {
   /* 依赖必须先读：早退在读取之前 = 零依赖注册 = effect 永不再触发（Solid 陷阱） */
@@ -233,18 +238,21 @@ createRenderEffect(() => {
   roundRect(c1.x, c1.y, c1.w, c1.h, 28, CARD[0], CARD[1], CARD[2]);
   fillRect(c1.x, c1.y, c1.w, 3, BORDER[0], BORDER[1], BORDER[2]);
   drawText(c1.x + 44, c1.y + 40, "COUNTER", DIM, CARD, 4);
-  drawTextC(c1.x + c1.w / 2, c1.y + 100, String(c), TEXT, CARD, L.mode === "L" ? 16 : 12);
-  drawText(c1.x + 44, c1.y + c1.h - 60, "CORE ENGINE", ACCENT_DIM, CARD, 2);
-  fillRect(c1.x + 260, c1.y + c1.h - 64, Math.max(100, c1.w - 320), 40, ACCENT_DIM[0], ACCENT_DIM[1], ACCENT_DIM[2]);
+  /* CORE ENGINE+accent 条放标题正下（原卡底位置竖屏旋转后贯穿卡身且与 +/- 重叠） */
+  drawText(c1.x + 44, c1.y + 96, "CORE ENGINE", ACCENT_DIM, CARD, 2);
+  /* 装饰条：自适应卡宽但有上限（竖屏全宽会旋转成贯穿竖条） */
+  fillRect(c1.x + 260, c1.y + 96, Math.min(320, Math.max(100, c1.w - 320)), 28, ACCENT_DIM[0], ACCENT_DIM[1], ACCENT_DIM[2]);
+  /* 数字垂直居中于标题与 +/- 之间 */
+  drawTextC(c1.x + c1.w / 2, c1.y + ((c1.h - 140) >> 1), String(c), TEXT, CARD, L.mode === "L" ? 16 : 12);
 
-  /* +/- 按钮 */
+  /* +/- 按钮（COUNTER 卡内） */
   const mAct = pr === "minus", pAct = pr === "plus";
-  roundRect(P.minus.x, P.minus.y, P.minus.w, P.minus.h, 22,
+  roundRect(PB.minus.x, PB.minus.y, PB.minus.w, PB.minus.h, 22,
     mAct ? ACCENT_DIM[0] : CARD_HI[0], mAct ? ACCENT_DIM[1] : CARD_HI[1], mAct ? ACCENT_DIM[2] : CARD_HI[2]);
-  roundRect(P.plus.x, P.plus.y, P.plus.w, P.plus.h, 22,
+  roundRect(PB.plus.x, PB.plus.y, PB.plus.w, PB.plus.h, 22,
     pAct ? ACCENT_DIM[0] : CARD_HI[0], pAct ? ACCENT_DIM[1] : CARD_HI[1], pAct ? ACCENT_DIM[2] : CARD_HI[2]);
-  drawTextC(P.minus.x + P.minus.w / 2, P.minus.y + P.minus.h / 2 - 28, "-", TEXT, mAct ? ACCENT_DIM : CARD_HI, 8);
-  drawTextC(P.plus.x + P.plus.w / 2, P.plus.y + P.plus.h / 2 - 28, "+", TEXT, pAct ? ACCENT_DIM : CARD_HI, 8);
+  drawTextC(PB.minus.x + PB.minus.w / 2, PB.minus.y + PB.minus.h / 2 - 28, "-", TEXT, mAct ? ACCENT_DIM : CARD_HI, 8);
+  drawTextC(PB.plus.x + PB.plus.w / 2, PB.plus.y + PB.plus.h / 2 - 28, "+", TEXT, pAct ? ACCENT_DIM : CARD_HI, 8);
 
   /* 卡 2：CONTROLS */
   const c2 = L.c2;
@@ -305,12 +313,14 @@ globalThis.__frame = function (evs) {
   if (L === null || L.vw !== UW || L.vh !== VH) {   /* 朝向/尺寸变化 → 重算布局 */
     L = makeLayout(UW, VH);
     L.vw = UW; L.vh = VH;
-    L.parts = cardParts(L.c1, L.bw, L.bh);
+    L.parts = cardParts(L.c2, L.bw, L.bh);    /* 滑块/色块/toggle 属 CONTROLS 卡 */
+    L.partsBtn = cardParts(L.c1, L.bw, L.bh); /* +/- 属 COUNTER 卡（曾全挂 c1 = 竖屏错位根因） */
   }
 
   if ((frameN++ & 15) === 0) setFps(__pocket.stats().fps);
 
   P = L.parts;
+  PB = L.partsBtn;
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i];
     /* 物理画布坐标 → 虚拟坐标（逆旋转） */

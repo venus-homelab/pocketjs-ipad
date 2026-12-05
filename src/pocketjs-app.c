@@ -261,6 +261,14 @@ static JSValue js_capture(JSContext *ctx, JSValueConst thiz, int argc, JSValueCo
     return JS_UNDEFINED;   /* app 形态无需捕获——整屏都是我们的 */
 }
 
+static JSValue js_log(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz;
+    const char *s = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    plog(s ? s : "(null log)");
+    if (s) JS_FreeCString(ctx, s);
+    return JS_UNDEFINED;
+}
+
 static JSValue js_blit_buf(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
     (void)thiz;
     if (argc < 5 || !g_shadow) return JS_UNDEFINED;
@@ -322,7 +330,36 @@ static void pump_jobs(void) {
 #define SCRIPT_PATH "/var/mobile/.pocketjs-app.js"
 static time_t g_script_mtime, g_last_reload;
 
+/* 热重载 = 重建整个 JS 环境（重复 eval 同一 IIFE 在第二次起会假成功：
+ * eval 打 script OK 但 globalThis.__frame 赋值不生效，画面停留在旧闭包。
+ * 销毁旧 runtime 全量重建，绑定重挂，从根上绕开该坑。2026-12-06 实证） */
+static void js_env_rebuild(void) {
+    if (g_ctx) { JS_FreeContext(g_ctx); g_ctx = NULL; }
+    if (g_rt) { JS_FreeRuntime(g_rt); g_rt = NULL; }
+    g_rt = JS_NewRuntime();
+    g_ctx = JS_NewContext(g_rt);
+    JSValue global = JS_GetGlobalObject(g_ctx);
+    JSValue pocket = JS_NewObject(g_ctx);
+    JS_SetPropertyStr(g_ctx, pocket, "clear",    JS_NewCFunction(g_ctx, js_clear, "clear", 3));
+    JS_SetPropertyStr(g_ctx, pocket, "fillRect", JS_NewCFunction(g_ctx, js_fill_rect, "fillRect", 7));
+    JS_SetPropertyStr(g_ctx, pocket, "size",     JS_NewCFunction(g_ctx, js_size, "size", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "getTouch", JS_NewCFunction(g_ctx, js_get_touch, "getTouch", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "stats",    JS_NewCFunction(g_ctx, js_stats, "stats", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "blank",    JS_NewCFunction(g_ctx, js_blank, "blank", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "capture",  JS_NewCFunction(g_ctx, js_capture, "capture", 1));
+    JS_SetPropertyStr(g_ctx, pocket, "blitBuf",  JS_NewCFunction(g_ctx, js_blit_buf, "blitBuf", 5));
+    JS_SetPropertyStr(g_ctx, pocket, "markDirty", JS_NewCFunction(g_ctx, js_mark_dirty, "markDirty", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "orientation", JS_NewCFunction(g_ctx, js_orientation, "orientation", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "coreVersion", JS_NewCFunction(g_ctx, js_core_version, "coreVersion", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "coreAdd",  JS_NewCFunction(g_ctx, js_core_add, "coreAdd", 2));
+    JS_SetPropertyStr(g_ctx, pocket, "coreGradient", JS_NewCFunction(g_ctx, js_core_gradient, "coreGradient", 4));
+    JS_SetPropertyStr(g_ctx, pocket, "log",      JS_NewCFunction(g_ctx, js_log, "log", 1));
+    JS_SetPropertyStr(g_ctx, global, "__pocket", pocket);
+    JS_FreeValue(g_ctx, global);
+}
+
 static void run_js_file(void) {
+    js_env_rebuild();
     FILE *f = fopen(SCRIPT_PATH, "rb");
     if (!f) { plog("[js] no " SCRIPT_PATH); return; }
     static char buf[1 << 20];
@@ -331,7 +368,7 @@ static void run_js_file(void) {
     buf[n] = 0;
     JSValue r = JS_Eval(g_ctx, buf, n, "<pocket.js>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(r)) report_js_exc(g_ctx, "eval");
-    else plog("[js] script OK");
+    else plog("[js] script OK (fresh env)");
     JS_FreeValue(g_ctx, r);
 }
 
@@ -530,26 +567,8 @@ static id finishLaunching(id self, SEL _cmd, id app, id opts) {
     objc_msgSend(win, makeKey);
     plog("[pjsapp] window up (landscape 1024x768)");
 
-    /* QuickJS */
-    g_rt = JS_NewRuntime();
-    g_ctx = JS_NewContext(g_rt);
-    JSValue global = JS_GetGlobalObject(g_ctx);
-    JSValue pocket = JS_NewObject(g_ctx);
-    JS_SetPropertyStr(g_ctx, pocket, "clear",    JS_NewCFunction(g_ctx, js_clear, "clear", 3));
-    JS_SetPropertyStr(g_ctx, pocket, "fillRect", JS_NewCFunction(g_ctx, js_fill_rect, "fillRect", 7));
-    JS_SetPropertyStr(g_ctx, pocket, "size",     JS_NewCFunction(g_ctx, js_size, "size", 0));
-    JS_SetPropertyStr(g_ctx, pocket, "getTouch", JS_NewCFunction(g_ctx, js_get_touch, "getTouch", 0));
-    JS_SetPropertyStr(g_ctx, pocket, "stats",    JS_NewCFunction(g_ctx, js_stats, "stats", 0));
-    JS_SetPropertyStr(g_ctx, pocket, "blank",    JS_NewCFunction(g_ctx, js_blank, "blank", 0));
-    JS_SetPropertyStr(g_ctx, pocket, "capture",  JS_NewCFunction(g_ctx, js_capture, "capture", 1));
-    JS_SetPropertyStr(g_ctx, pocket, "blitBuf",  JS_NewCFunction(g_ctx, js_blit_buf, "blitBuf", 5));
-    JS_SetPropertyStr(g_ctx, pocket, "markDirty", JS_NewCFunction(g_ctx, js_mark_dirty, "markDirty", 0));
-    JS_SetPropertyStr(g_ctx, pocket, "orientation", JS_NewCFunction(g_ctx, js_orientation, "orientation", 0));
-    JS_SetPropertyStr(g_ctx, pocket, "coreVersion", JS_NewCFunction(g_ctx, js_core_version, "coreVersion", 0));
-    JS_SetPropertyStr(g_ctx, pocket, "coreAdd",  JS_NewCFunction(g_ctx, js_core_add, "coreAdd", 2));
-    JS_SetPropertyStr(g_ctx, pocket, "coreGradient", JS_NewCFunction(g_ctx, js_core_gradient, "coreGradient", 4));
-    JS_SetPropertyStr(g_ctx, global, "__pocket", pocket);
-    JS_FreeValue(g_ctx, global);
+    /* QuickJS：环境创建并入 js_env_rebuild（热重载共用同一入口） */
+    js_env_rebuild();
 
     {
         id dev = objc_msgSend(objc_getClass("UIDevice"), sel_registerName("currentDevice"));
