@@ -95,7 +95,11 @@ globalThis.__frame = function (evs) {
     if (!visible()) setVisible(true);
   }
   if (wall - lastTouchT > 4000) {
-    if (visible()) setVisible(false);
+    if (visible()) {
+      setVisible(false);
+      __pocket.clear(0, 0, 0);      /* 还屏：主动清一次，否则冻结帧挂在 fb 上
+                                       等 SB 重合成（时钟分钟/锁屏）才被盖掉 */
+    }
     return;
   }
 

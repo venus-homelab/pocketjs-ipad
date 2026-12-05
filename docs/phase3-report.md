@@ -98,3 +98,14 @@
 4. Rust core 接入 dylib（pocketcore 静态库已在 Phase② 验证）。
 5. 架构升级评估：独立渲染进程 + `BKSHIDEventRegisterEventCallback` 路线
    （脱离 backboardd 进程，消合成打架与稳定性风险）。
+
+## 七、补充（2026-12-05 验收后修复）：还屏机制真相
+
+- 现象：松手 4s 后 UI 未消失（冻结帧挂在 fb 上）。
+- 根因：直写 layer 0 没有"下层"概念——**还屏 = SB 重合成把它的像素写回来**。
+  之前"松手还原"是 SB 碰巧重合成（状态栏时钟整分钟等）盖掉的，不是我们做的。
+- 修复：关窗时主动 `clear(0,0,0)` 一次（`solid-app.js` / `touch-calib.js`），
+  用户实测 UI 4s 末主动消失 ✓；按电源键锁/解锁立即回主屏 ✓。
+- 遗留：**UI 可见期闪屏** = 我们的逐帧直写与 SB 间歇重合成在 layer 0 上打架，
+  固有现象。根治 = Phase④ 独立层（GetLayerDefaultSurface 其他 layer 号实验）
+  或独立渲染进程 + BKSHIDEventRegisterEventCallback 路线。

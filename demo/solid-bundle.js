@@ -605,7 +605,10 @@
           if (!visible()) setVisible(true);
         }
         if (wall - lastTouchT > 4e3) {
-          if (visible()) setVisible(false);
+          if (visible()) {
+            setVisible(false);
+            __pocket.clear(0, 0, 0);
+          }
           return;
         }
         for (const e of evs) {

@@ -24,6 +24,7 @@ function toPx(rx, ry) {
 let lastSeq = -1;
 let lastTouchMs = -1e9;
 let lastMs = 0;
+let lastDrawn = false;
 
 globalThis.__frame = function (evs) {
   const st = __pocket.stats();
@@ -31,7 +32,11 @@ globalThis.__frame = function (evs) {
   lastMs = now;
 
   if (evs.length > 0) lastTouchMs = now;
-  if (now - lastTouchMs > LINGER_MS) return;      // 窗口外：空帧还屏
+  if (now - lastTouchMs > LINGER_MS) {
+    if (lastDrawn) { __pocket.clear(0, 0, 0); lastDrawn = false; }  // 关窗一次性清屏
+    return;
+  }
+  lastDrawn = true;
 
   __pocket.clear(10, 14, 22);
 
