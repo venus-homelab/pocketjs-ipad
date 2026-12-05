@@ -6,3 +6,5 @@ tools/GS*
 tools/installd
 tools/*.asm
 rust/pocketcore/target/
+solid-host/node_modules/
+dist/
