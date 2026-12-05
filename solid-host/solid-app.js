@@ -29,20 +29,41 @@ const FONT = {
   ".":[0x00,0x60,0x60,0x00,0x00], " ":[0x00,0x00,0x00,0x00,0x00],
 };
 
+/* 字形缓存：(字符,缩放,颜色) → Uint8Array BGRA，渲染一次终身 blit */
+const glyphCache = {};
+
+function glyphBuf(ch, sc, r, g, b) {
+  const key = ch + "@" + sc + "@" + r + "," + g + "," + b;
+  let buf = glyphCache[key];
+  if (buf) return buf;
+  const gl = FONT[ch];
+  const w = 5 * sc, h = 7 * sc;
+  buf = new Uint8Array(w * h * 4);
+  if (gl) {
+    for (let col = 0; col < 5; col++) {
+      const bits = gl[col];
+      for (let row = 0; row < 7; row++) {
+        if ((bits >> row) & 1) {
+          for (let dy = 0; dy < sc; dy++) {
+            let off = ((row * sc + dy) * w + col * sc) * 4;
+            for (let dx = 0; dx < sc; dx++) {
+              buf[off] = b; buf[off + 1] = g; buf[off + 2] = r; buf[off + 3] = 255;
+              off += 4;
+            }
+          }
+        }
+      }
+    }
+  }
+  glyphCache[key] = buf;
+  return buf;
+}
+
 function drawText(x, y, str, r, g, b, sc) {
   sc = sc || 1;
   let cx = x;
   for (const ch of String(str)) {
-    const gl = FONT[ch];
-    if (gl) {
-      for (let col = 0; col < 5; col++) {
-        const bits = gl[col];
-        for (let row = 0; row < 7; row++) {
-          if ((bits >> row) & 1)
-            __pocket.fillRect(cx + col * sc, y + row * sc, sc, sc, r, g, b);
-        }
-      }
-    }
+    __pocket.blitBuf(cx, y, 5 * sc, 7 * sc, glyphBuf(ch, sc, r, g, b));
     cx += 6 * sc;
   }
 }
@@ -85,10 +106,10 @@ let lastSeq = -1;
 let lastTouchT = -1e9;
 let wall = 0;
 
+let frameN = 0;
 globalThis.__frame = function (evs) {
-  const st = __pocket.stats();
-  wall += 1000 / Math.max(st.fps, 1);
-  setFps(st.fps);
+  wall += 16.7;                              /* 定长步进：stats 对象每帧分配是 GC 压力源 */
+  if ((frameN++ & 15) === 0) setFps(__pocket.stats().fps);
 
   if (evs.length > 0) {
     lastTouchT = wall;

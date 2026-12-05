@@ -112,6 +112,8 @@ static void fb_fill_rect(long rx, long ry, long rw, long rh,
 
 /* present：影子 → 当前前面。每次重新抓 surface（SB 提交会换面） */
 static long g_present_count;
+static uint64_t g_blit_us, g_draw_us, g_present_us;
+static long g_blit_n, g_draw_n, g_present_n;
 static void present(void) {
     if (!g_shadow || !g_disp) return;
     IOSurfaceRef front = NULL;
@@ -144,10 +146,13 @@ static void present(void) {
     if (!fbase || !fw || !fh) return;
     unsigned long rows = fh < g_h ? fh : g_h;
     unsigned long cols = fw < g_w ? fw : g_w;
+    uint64_t tp0 = now_us();
     IOSurfaceLock(front, 1, NULL);
     for (unsigned long y = 0; y < rows; y++)
         memcpy(fbase + y * fbpr, g_shadow + y * g_bpr, cols * 4);
     IOSurfaceUnlock(front, 1, NULL);
+    g_present_us += now_us() - tp0;
+    g_present_n++;
 }
 
 /* ---- 触摸事件环 ---- */
@@ -288,6 +293,53 @@ static JSValue js_capture(JSContext *ctx, JSValueConst thiz, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+/* blitBuf(x, y, w, h, buf)：把 ArrayBuffer/TypedArray（BGRA，stride=w*4）整块
+ * memcpy 进影子缓冲。文本/控件的像素级加速路径（字形缓存的落点）。 */
+static JSValue js_blit_buf(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
+    (void)thiz;
+    if (argc < 5 || !g_fb) return JS_UNDEFINED;
+    int64_t x = 0, y = 0;
+    uint32_t w = 0, h = 0;
+    JS_ToInt64(ctx, &x, argv[0]);
+    JS_ToInt64(ctx, &y, argv[1]);
+    JS_ToUint32(ctx, &w, argv[2]);
+    JS_ToUint32(ctx, &h, argv[3]);
+
+    size_t size = 0;
+    uint8_t *buf = JS_GetArrayBuffer(ctx, &size, argv[4]);
+    if (!buf) {
+        size_t bofs = 0, blen = 0;
+        JSValue ab = JS_GetTypedArrayBuffer(ctx, argv[4], &bofs, &blen, NULL);
+        if (JS_IsException(ab)) { JS_FreeValue(ctx, ab); return JS_UNDEFINED; }
+        buf = JS_GetArrayBuffer(ctx, &size, ab);
+        JS_FreeValue(ctx, ab);
+        if (!buf || bofs > size) return JS_UNDEFINED;
+        buf += bofs;
+        if (blen < size) size = blen;
+    }
+    if (!buf || w == 0 || h == 0) return JS_UNDEFINED;
+    uint64_t need = (uint64_t)w * h * 4;
+    if (need > size) return JS_UNDEFINED;             /* 数据不足，拒绝 */
+    uint64_t tblk0 = now_us();
+
+    /* 裁剪到影子缓冲范围 */
+    long sx0 = x < 0 ? 0 : x, sy0 = y < 0 ? 0 : y;
+    long sx1 = (x + (int64_t)w > (long)g_w) ? (long)g_w : x + (int64_t)w;
+    long sy1 = (y + (int64_t)h > (long)g_h) ? (long)g_h : y + (int64_t)h;
+    if (sx1 <= sx0 || sy1 <= sy0) return JS_UNDEFINED;
+    long skip_x = sx0 - x, skip_y = sy0 - y;
+    long cw = sx1 - sx0, chh = sy1 - sy0;
+
+    for (long ry = 0; ry < chh; ry++) {
+        const uint8_t *src = buf + (size_t)((skip_y + ry) * (long)w + skip_x) * 4;
+        uint8_t *dst = g_fb + (size_t)(sy0 + ry) * g_bpr + (size_t)sx0 * 4;
+        memcpy(dst, src, (size_t)cw * 4);
+    }
+    g_blit_us += now_us() - tblk0;
+    g_blit_n++;
+    return JS_UNDEFINED;
+}
+
 static JSValue js_stats(JSContext *ctx, JSValueConst thiz, int argc, JSValueConst *argv) {
     (void)thiz; (void)argc; (void)argv;
     pthread_mutex_lock(&g_tev_mu);
@@ -391,8 +443,11 @@ static void tick_cb(CFRunLoopTimerRef timer, void *info) {
      * 帧级锁：整个 JS 绘制期间只 Lock 一次 */
     TEv evs[64]; int n = 0;
     while (n < 64 && tev_pop(&evs[n])) n++;
+    uint64_t td0 = now_us();
     call_frame(evs, n);
     pump_jobs();
+    g_draw_us += now_us() - td0;
+    g_draw_n++;
     if (g_capture) present();                 /* 捕获期：JS 线程逐帧影子→前面（已知可见路径） */
 
     g_frame_ms = g_frame_ms ? (g_frame_ms * 0.9 + (double)(now_us() - t0) / 1000.0 * 0.1)
@@ -401,9 +456,15 @@ static void tick_cb(CFRunLoopTimerRef timer, void *info) {
     /* 每 600 帧（10s）打一次 fps 日志 + 慢帧统计 */
     if (g_tick_count % 600 == 0) {
         char b[192];
-        snprintf(b, sizeof b, "[fps] %.1f fps, frame %.2f ms, ticks=%d, slow>20ms=%d, max_dt=%.1f",
-                 g_fps, g_frame_ms, g_tick_count, g_slow_ticks, g_max_dt);
+        snprintf(b, sizeof b,
+                 "[fps] %.1f fps frame %.2fms ticks=%d slow=%d max_dt=%.1f | draw=%.2fms blit=%.2fms(%ld) present=%.2fms(%ld)",
+                 g_fps, g_frame_ms, g_tick_count, g_slow_ticks, g_max_dt,
+                 g_draw_n ? g_draw_us / 1000.0 / g_draw_n : 0.0,
+                 g_blit_n ? g_blit_us / 1000.0 / g_blit_n : 0.0, g_blit_n,
+                 g_present_n ? g_present_us / 1000.0 / g_present_n : 0.0, g_present_n);
         plog(b);
+        g_draw_us = g_present_us = g_blit_us = 0;
+        g_draw_n = g_present_n = g_blit_n = 0;
         g_slow_ticks = 0;
         g_max_dt = 0;
     }
@@ -439,6 +500,7 @@ static void *js_thread(void *arg) {
     JS_SetPropertyStr(g_ctx, pocket, "stats",    JS_NewCFunction(g_ctx, js_stats, "stats", 0));
     JS_SetPropertyStr(g_ctx, pocket, "capture",  JS_NewCFunction(g_ctx, js_capture, "capture", 1));
     JS_SetPropertyStr(g_ctx, pocket, "blank",    JS_NewCFunction(g_ctx, js_blank, "blank", 0));
+    JS_SetPropertyStr(g_ctx, pocket, "blitBuf",  JS_NewCFunction(g_ctx, js_blit_buf, "blitBuf", 5));
     JS_SetPropertyStr(g_ctx, global, "__pocket", pocket);
     JS_FreeValue(g_ctx, global);
 
