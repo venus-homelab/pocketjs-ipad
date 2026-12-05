@@ -1,0 +1,115 @@
+# PocketJS — iPad4(armv7s / iOS 10.3.3)上的现代 JS 应用栈
+
+在 2012 年的 32 位设备(1GB RAM、iOS 10.3.3、Phoenix 越狱)上，用 **QuickJS + SolidJS + Rust core** 跑一个 **60fps 独立 /Applications app** 的完整工程。
+
+回答一个问题：legacy 设备能不能用上现代开发范式(反应式 UI、npm 构建链、Rust 核心)？——能，而且不需要 V8。
+
+## 成果一览
+
+| 能力 | 状态 |
+|---|---|
+| 独立 app(标准 UIApplicationMain，三件套 entitlements 过 scene 握手) | ✅ |
+| 60fps 自绘 UI(CoreGraphics 影子缓冲 → CGImage → layer.contents) | ✅ half-res 默认，57-60fps |
+| 触摸(UIView touches 事件环)与 accent/滑块/toggle 全交互 | ✅ |
+| 四方向旋转(虚拟空间自绘，零 scene 协议依赖) | ✅ |
+| JS 热重载(改 bundle → push → touch，**零重启**) | ✅ |
+| Rust core 静态库接入(armv7s no_std) | ✅ |
+| deb 打包(dpkg -i 安装验证) | ✅ |
+
+性能(同界面 A/B)：全分辨率 27.4fps(present 25ms/帧)→ half-res **59.2fps(present 5.2ms/帧)**。
+
+## 架构
+
+```
+触摸 ──► TEv 事件环(seq/rx/ry, 65535 归一化)
+              │
+   NSTimer 60Hz tick ──► JS __frame(evs)          QuickJS runtime(主线程)
+              │              │                     solid-app.js: SolidJS createRenderEffect
+              │              ▼                      布局(虚拟空间 2048×1536)→ tRect 旋转映射
+              │         影子缓冲 C fillRect/blitBuf(FB_*)
+              ▼              │
+   memcpy 到呈现缓冲(双 pbuf)──► CGImageCreate
+              │              PremultipliedFirst | 32Little(iOS 10 CA 路径正解)
+              ▼              │
+        layer.contents ◄─────┘   contentsScale=1(half-res)/ 2(全分辨率)
+```
+
+要点：
+- **无 GL**：iOS 10 armv7 上 CAEAGLLayer/PocketGL 路线在 drawable 分配即崩，CoreGraphics 是唯一稳定通路
+- **半分辨率默认**：JS 布局/触摸恒在 2048×1536 虚拟空间，绘制调用按 `S=2048/size()[0]` 缩放；几何 bbox 逐像素验证与全分辨率一致
+- **旋转自绘**：`UIDevice` 轮询朝向 → 虚拟空间 UW×VH 交换 → 每个原语过 `tRect`(零分配出参)，触摸 `invPt` 逆变换
+- **字形**：5×7 位图字体，half-res 下箱式降采样到 `round(5sc/Si)`(保持 5:6 字宽比,箱均自带抗锯齿)，缓存 key 含颜色/旋转/尺度
+
+## 目录
+
+```
+src/pocketjs-app.c        app 主体(ObjC runtime 直调 + CoreGraphics + QuickJS 绑定)
+solid-host/solid-app.js   UI(SolidJS 反应式 + 自绘旋转)
+rust/pocketcore/          Rust no_std 静态库(armv7s): counter/版本串/LCG
+scripts/build-*.sh        构建(pjsapp/pjsdeb/deploy)+ build-qjs.sh(QuickJS 交叉编译)
+pkg/                      deb 载荷(ent.plist/Info.plist/图标)与 DEBIAN 控制脚本
+docs/                     Phase①-⑥ 完整工程报告(含全部踩坑取证)
+demo/                     JS bundle 构建产物
+thirdparty/quickjs/       QuickJS 构建脚本与 armv7s 目标文件
+```
+
+## 构建
+
+前置工具链(路径按本机习惯设定)：
+
+- clang(支持 `-target armv7s-apple-ios10.3`)+ iPhoneOS10.3.sdk
+- cctools-port 的 ld64(arm32 Mach-O 链接；注意：输出架构与输入不符时**只警告不报错**)
+- ldid、dpkg-deb、fakeroot、ar
+- Rust nightly(`-Z build-std=core,panic_abort`，target `armv7s-apple-ios`)
+- QuickJS 2025-04-26 官方源码包(交叉编译补丁见下)
+
+```sh
+sh thirdparty/quickjs/build-qjs.sh                 # QuickJS → armv7s 六个 .o(幂等打补丁)
+cd rust/pocketcore && cargo +nightly build --release --target armv7s-apple-ios -Z build-std=core,panic_abort
+sh scripts/build-pjsapp.sh                          # app 二进制(符号自检)
+node scripts/build-solid.js                         # esbuild JS bundle
+sh scripts/build-pjsdeb.sh 1.1                      # deb
+```
+
+## 部署
+
+```sh
+sh scripts/deploy-pjsapp.sh        # 手动部署: 产物非空校验 → 传输 → sudo cp → ldid -S<ent.plist> → 断言
+# 或 deb: sudo dpkg -i pocketjs_1.1_iphoneos-arm.deb
+```
+
+**部署三件套**(未签名 exec 会被内核静默 SIGKILL,无崩溃报告)：
+`chmod 755 && chown mobile:mobile && ldid -S<ent.plist>`。
+**裸 `ldid -S`(不带 entitlements)会丢三件套 → 启动即被杀**——2026-12-06 复现过一次,已固化进部署脚本后置断言。
+
+`/Applications` 下的 app 还需要 entitlements 三件套：`platform-application` + `com.apple.private.skip-library-validation` + `com.apple.private.security.no-container`。
+
+设备连接：脚本里的 `ipad` 是作者 ssh config 的别名，用前替换成你的主机名(传输走 `cat | ssh`，越狱设备无 sftp)。
+
+## 对上游的改动(可审计)
+
+只碰过 QuickJS 一处(其余全部自研)：
+
+| 上游 | 改动 | 说明 |
+|---|---|---|
+| QuickJS 2025-04-26 | `quickjs.c` 注释掉 `#define CONFIG_ATOMICS` 一行 | armv7 无 64 位原子指令，链接期 `__atomic_*_8` 未定义；由 `build-qjs.sh` 幂等 sed 自应用 |
+| QuickJS | `-DCONFIG_VERSION='"2025-04-26"'` | 编译定义(嵌套引号,防 shell 展平) |
+| 精简 iOS SDK | `stub/crt_externs.h` 两行 shim | 上游 quickjs-libc.c include 的头 SDK 没有 |
+
+SolidJS / esbuild / pocketcore(自研 crated)零改动。
+
+## 文档
+
+| 报告 | 内容 |
+|---|---|
+| [docs/phase1-report.md](docs/phase1-report.md) | scene 握手 SIGKILL 之谜 = entitlements 三件套(两年悬案) |
+| [docs/phase2-report.md](docs/phase2-report.md) | QuickJS+Rust 双件上机；armv7 三补丁 |
+| [docs/phase3-report.md](docs/phase3-report.md) | 触摸输入 + 60fps 渲染循环(backboardd 寄生形态) |
+| [docs/phase4-report.md](docs/phase4-report.md) | 显示管线下探五轮探针；闪屏根因 |
+| [docs/phase5-report.md](docs/phase5-report.md) | 独立 App 形态；**像素格式终审 PremultipliedFirst\|32Little** |
+| [docs/phase6-report.md](docs/phase6-report.md) | Rust 接入/竖屏旋转/deb 打包/**half-res 27→59fps 收官** |
+
+## 参考
+
+- entitlements 三件套的取证参考：[NewTerm 2](https://github.com/hbang/NewTerm) 源码
+- QuickJS 2025-04-26、SolidJS 官方发行版

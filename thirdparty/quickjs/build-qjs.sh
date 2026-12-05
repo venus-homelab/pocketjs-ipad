@@ -1,6 +1,6 @@
 #!/bin/sh
 # build-qjs.sh — QuickJS 2025-04-26 → libquickjs.a + qjs-smoke（armv7 iOS 10.3.3）
-# 参考: /home/hesper/homelab/pocketjs-ipad/scripts/build-fb.sh
+# 参考: scripts/build-fb.sh(同一套 armv7 toolchain 参数)
 set -e
 
 IOS_TOOL="$HOME/ios-tool"
