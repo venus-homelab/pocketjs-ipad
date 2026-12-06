@@ -20,7 +20,7 @@
 
 | 阶段 | 性质 |
 |---|---|
-| Phase① | **移植可行性验证**：UIKit app 路线被 iOS 10 scene 模型否决(未正规安装即 SIGKILL)，IOMobileFramebuffer 直显打通"能画像素"的物理通路 |
+| Phase① | **移植可行性验证**：UIKit app 初卡 scene 握手——Phase① 一度归因"未正规安装"，Phase⑤ 差异解剖(NewTerm/Filza vs PocketGL)后才锁定真根因 = **entitlements 三件套缺失**(裸 `ldid -S` 只签无权益)，补齐即活；同期 IOMobileFramebuffer 直显打通"能画像素"的物理通路 |
 | Phase② | **分界点**：官方组件零引入，改为自建两大件——QuickJS 官方源码交叉编译上 armv7s + pocketcore 自研 crate |
 | Phase③-⑥ | 全自研生长：触摸/60fps/SolidJS 组件树 → 独立 app(entitlements 三件套)→ 竖屏旋转/deb 打包/half-res 59fps |
 
