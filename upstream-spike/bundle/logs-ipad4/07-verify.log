@@ -1,0 +1,12 @@
+/home/hesper/ios-armv7-builder/tmp/pjs-bundle/PocketJS-armv7s-ipad4-embedded: Mach-O armv7s executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|PIE>
+  FileType: Executable (0x2)
+    Name: __pocket_js (5F 5F 70 6F 63 6B 65 74 5F 6A 73 00 00 00 00 00)
+    Segment: __DATA (5F 5F 44 41 54 41 00 00 00 00 00 00 00 00 00 00)
+    Address: 0x1DCBD4
+    Size: 0xDD
+--
+    Name: __pocket_pak (5F 5F 70 6F 63 6B 65 74 5F 70 61 6B 00 00 00 00)
+    Segment: __DATA (5F 5F 44 41 54 41 00 00 00 00 00 00 00 00 00 00)
+    Address: 0x1DCCB1
+    Size: 0x20
+4

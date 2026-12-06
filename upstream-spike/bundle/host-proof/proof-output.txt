@@ -1,0 +1,10 @@
+boot ok: 1024x768 density 2 stride 4096
+surface: 3145728 bytes (1024x768)
+non-black pixels: 24000 (first at byte 0 = x0 y0)
+first 16 bytes: 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 
+row 0 samples x=0,10,100,199,200: [0]=0000ffff [10]=0000ffff [100]=0000ffff [199]=0000ffff 
+row 130 samples x=10: 000000ff
+inside(10,10): 00 00 ff ff
+outside(1000,700): 00 00 00 ff
+red rect drawn: YES; background cleared: YES
+first pixel on the host CPU renderer: OK
