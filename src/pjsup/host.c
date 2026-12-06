@@ -213,6 +213,7 @@ static CGRect g_content_frame;
  * POCKET_LOGICAL_* 退为编译期兜底。 */
 static int g_logical_w = POCKET_LOGICAL_WIDTH;
 static int g_logical_h = POCKET_LOGICAL_HEIGHT;
+static unsigned long g_last_rotate_reboot_us;   /* 方向对账/旋转重启防抖 */
 static PocketState g_state = POCKET_STATE_STARTING;
 static char g_status_message[POCKET_STATUS_CAPACITY];
 
@@ -1275,6 +1276,43 @@ static int boot_embedded_runtime(void) {
 }
 
 
+/* iPad4 fork(2026-12-06): 视口/界面对账(自愈核心)。信号源 = g_view.bounds
+ * (系统旋转会重排根视图,它是界面方向的真值);UIScreen.bounds 实测不可信 ——
+ * 竖持直启时它持续报上一界面的横屏值(boot_logical=1024x768 实锤),按它建窗
+ * 会挂到竖屏界面外 → 黑屏,且设备不动就永不自愈。对账动作 = 复刻系统旋转路径
+ * 的等价操作:窗口/视图 setFrame 到视图实际 bounds + 引擎按新视口重启。
+ * iOS 8+ 旋转无窗口 transform,就是 frame 换形 + 根视图重排,setFrame 等价。
+ * STARTING 期也要跑(在 boot 前):否则第一帧按旧几何建 drawable 直接
+ * "Required Retina drawable unavailable" 而死(实测 state=failed 黑屏)。 */
+static void reconcile_viewport(void) {
+  CGRect vb = {0.0f, 0.0f, 0.0f, 0.0f};
+  int nw, nh;
+  if (g_window == NULL || g_view == NULL) return;
+  if (g_state != POCKET_STATE_RUNNING && g_state != POCKET_STATE_STARTING) return;
+  ((void (*)(CGRect *, id, SEL))objc_msgSend_stret)(&vb, g_view, sel_registerName("bounds"));
+  nw = (int)vb.size.width;
+  nh = (int)vb.size.height;
+  if (nw <= 0 || nh <= 0) return;
+  if (nw == g_logical_w && nh == g_logical_h) return;   /* 含同形互换(左右/上下),无需动 */
+  if (now_us() - g_last_rotate_reboot_us < 800000UL) return;
+  g_last_rotate_reboot_us = now_us();
+  ((void (*)(id, SEL, CGRect))objc_msgSend)(g_window, sel_registerName("setFrame:"), vb);
+  ((void (*)(id, SEL, CGRect))objc_msgSend)(g_view, sel_registerName("setFrame:"), vb);
+  if (g_cg_view != NULL) {
+    ((void (*)(id, SEL, CGRect))objc_msgSend)(g_cg_view, sel_registerName("setFrame:"), vb);
+  }
+  g_logical_w = nw;
+  g_logical_h = nh;
+  g_content_frame = vb;
+  if (g_state != POCKET_STATE_RUNNING) return;   /* STARTING:几何对齐即可,boot 由 tick 走 */
+  /* 顺序要紧:teardown_gl 要在 program 存活时回收其 GL 资产,先 teardown 后
+   * destroy;boot_embedded_runtime 会重建 program 并按新 g_logical 走 setup_gl */
+  teardown_gl();
+  pocket_qjs_program_destroy(g_program);
+  g_program = NULL;
+  (void)boot_embedded_runtime();   /* 失败时内部已 fail_runtime 落盘 */
+}
+
 static void pocket_tick(id self, SEL command, id timer) {
   PocketContactSnapshot snapshot;
   int completed_touch;
@@ -1289,12 +1327,22 @@ static void pocket_tick(id self, SEL command, id timer) {
   (void)timer;
 
   if (g_state == POCKET_STATE_STARTING) {
+    reconcile_viewport();   /* boot 前对账:系统可能已把根视图重排到另一方向 */
     if (!boot_embedded_runtime()) {
       return;
     }
   }
   if (g_state != POCKET_STATE_RUNNING) {
     return;
+  }
+
+  /* 每 15 帧(~250ms)对账一次界面方向:启动期 bounds 滞后的自愈通道 */
+  {
+    static unsigned long reconcile_divider;
+    reconcile_divider += 1UL;
+    if (reconcile_divider % 15UL == 0UL) {
+      reconcile_viewport();
+    }
   }
 
   pocket_contacts_sample(&g_contacts, &snapshot, g_logical_w, g_logical_h,
@@ -1587,18 +1635,29 @@ static id start_display_link(void) {
   return send_id(link, "retain");
 }
 
-/* iPad4 fork(2026-12-06): rootVC 子类 —— shouldAutorotate=NO 把界面冻在启动方向
- * (guest 的 SCREEN_W/H 在 import 期读一次,启动后转屏会让 drawable 形状与 boot
- * 视口不符 → 画面错乱;换方向重启 app 即可)。supportedInterfaceOrientations 返回
- * 全向(2|4|8|16),启动方向交给"持机方向 ∩ Info.plist"决定;iOS 32 位 BOOL
- * 编码 "c",NSUInteger 编码 "L"。 */
+/* iPad4 fork(2026-12-06): rootVC 子类。旋转策略(设备实证修订):guest 的
+ * SCREEN_W/H 在 import 期读一次,运行中热 resize 救不了布局 —— 所以转屏 =
+ * 引擎按新视口整体重启(didRotate 里 teardown+reboot,黑场 <1s,guest 状态回到
+ * 种子数据)。shouldAutorotate 恒 YES:系统在启动后把界面转向持机方向(修复
+ * "启动继承了上一会话横屏方向"的实测问题),supportedInterfaceOrientations 返回
+ * 全向(2|4|8|16)。iOS 32 位 BOOL 编码 "c",NSUInteger 编码 "L"。 */
 static signed char pjsup_root_vc_should_autorotate(id self, SEL command) {
   (void)self; (void)command;
-  return 0;
+  return 1;
 }
 static unsigned long pjsup_root_vc_supported_orientations(id self, SEL command) {
   (void)self; (void)command;
   return 2ul | 4ul | 8ul | 16ul;
+}
+
+/* 旋转回调(iOS 10 在子类未实现 viewWillTransitionToSize 时仍走 legacy
+ * will/didRotate 路径):重活在 didRotate —— 几何落定后按新 bounds 重启引擎。 */
+static void pjsup_vc_will_rotate(id self, SEL command, long orientation, double duration) {
+  (void)self; (void)command; (void)orientation; (void)duration;
+}
+static void pjsup_vc_did_rotate(id self, SEL command, long orientation) {
+  (void)self; (void)command; (void)orientation;
+  reconcile_viewport();
 }
 
 static void launch_application(id self, id application) {
@@ -1743,6 +1802,10 @@ static void launch_application(id self, id application) {
           (void *)pjsup_root_vc_should_autorotate, "c@:");
         class_addMethod(vc_cls, sel_registerName("supportedInterfaceOrientations"),
           (void *)pjsup_root_vc_supported_orientations, "L@:");
+        class_addMethod(vc_cls, sel_registerName("willRotateToInterfaceOrientation:duration:"),
+          (void *)pjsup_vc_will_rotate, "v@:id");
+        class_addMethod(vc_cls, sel_registerName("didRotateFromInterfaceOrientation:"),
+          (void *)pjsup_vc_did_rotate, "v@:i");
         objc_registerClassPair(vc_cls);
       }
     }
