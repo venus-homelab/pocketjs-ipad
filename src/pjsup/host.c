@@ -1613,8 +1613,21 @@ static void launch_application(id self, id application) {
   g_content_frame = frame;
   window_frame = frame;
   if (landscape) {
-    window_frame.size.width = frame.size.height;
-    window_frame.size.height = frame.size.width;
+    /* iPad4/iOS10 fork(2026-12-06): iOS 8+ 起 UIScreen.bounds 跟随界面方向
+     * (横屏锁 Info.plist → 启动即 1024x768 landscape),不再是上游 iPod4/iOS 6
+     * 的恒竖屏语义。上游"竖形窗口 + quarter-turn"在 iOS 8+ 会被界面方向再转
+     * 一次 → 内容歪(帧取证:GL 光栅本身横排正常 row_std/col_std=9.5,
+     * 歪在呈现层)。修:窗口直接取屏幕 bounds(iOS 8+ 标准姿势),视图保持
+     * 逻辑 1024x768 不转;读不到屏幕则维持 landscape 形状的原 frame。 */
+    id screen = send_id((id)objc_getClass("UIScreen"), "mainScreen");
+    CGRect screen_bounds = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (screen != NULL) {
+      ((void (*)(CGRect *, id, SEL))objc_msgSend_stret)(
+        &screen_bounds, screen, sel_registerName("bounds"));
+    }
+    if (screen_bounds.size.width > 0.0f && screen_bounds.size.height > 0.0f) {
+      window_frame = screen_bounds;
+    }
   }
   g_window = send_id_rect(send_id((id)window_class, "alloc"), "initWithFrame:", window_frame);
   g_view = send_id_rect(send_id(objc_getClass("PocketJSRuntimeView"), "alloc"), "initWithFrame:", frame);
@@ -1628,25 +1641,10 @@ static void launch_application(id self, id application) {
     copy_status_message("UIKit could not create the PocketJS window");
     return;
   }
-  if (landscape) {
-    /* CGAffineTransformMakeRotation(+pi/2): a = cos, b = sin, c = -sin,
-     * d = cos. The view's centre moves to the window's centre; bounds stay
-     * the logical 480x320. */
-    CGAffineTransform quarter_turn = {0.0f, 1.0f, -1.0f, 0.0f, 0.0f, 0.0f};
-    CGPoint window_centre;
-    window_centre.x = window_frame.size.width / 2.0f;
-    window_centre.y = window_frame.size.height / 2.0f;
-    ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(
-      g_view,
-      sel_registerName("setTransform:"),
-      quarter_turn
-    );
-    ((void (*)(id, SEL, CGPoint))objc_msgSend)(g_view, sel_registerName("setCenter:"), window_centre);
-    /* CG 备用视图同套几何(与 EAGL 视图屏幕位置一致) */
-    ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(
-      g_cg_view, sel_registerName("setTransform:"), quarter_turn);
-    ((void (*)(id, SEL, CGPoint))objc_msgSend)(g_cg_view, sel_registerName("setCenter:"), window_centre);
-  }
+  /* (iPad4 fork 2026-12-06)上游在此对 g_view/g_cg_view 施加 quarter-turn 并把
+   * 中心挪到竖形窗口中心。iOS 6 恒竖屏 UIScreen 语义下这是必需的补偿;
+   * iOS 8+ 界面方向已随 plist 横屏,再转必歪 —— 呈现层一律不转,视图 frame
+   * 直接等于窗口 bounds(见上方窗口 frame 的 fork 注)。 */
 
   if (POCKET_RASTER_DENSITY > 1) {
     id layer;

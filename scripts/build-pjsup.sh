@@ -22,6 +22,16 @@ OUT=$ROOT/dist/PocketJSUp
 OBJ=$ROOT/dist/pjsup-obj; LOGS=$ROOT/dist/pjsup-logs
 mkdir -p "$OBJ" "$LOGS"
 
+# 编译/链接统一走 runlog:输出全量落盘并回显,命令失败立即退出(2026-12-06 二次中毒:
+# `2>&1 | tee` 让 set -e 形同虚设 —— clang/ld 的非零退出被 tee 的 0 吃掉,陈旧 .o
+# 照样进 link,自检又对着旧产物跑出全绿假象。规则:日志重定向进文件,失败 cat+exit,
+# 成功也 cat(输出不滤)。
+runlog() {
+  log=$1; shift
+  "$@" > "$LOGS/$log" 2>&1 || { echo "FATAL: $log 步骤失败,完整日志:"; cat "$LOGS/$log"; exit 1; }
+  cat "$LOGS/$log"
+}
+
 CFLAGS="-target armv7s-apple-ios10.3 -O2 -Wall -Wextra -Wno-unused-function
   -isysroot $SDK -fno-objc-arc -miphoneos-version-min=10.3 -D_GNU_SOURCE"
 INC="-I$CLONE/programs/native/quickjs -I$CLONE/programs/native/runtime/include
@@ -33,21 +43,21 @@ echo "[1/5] compile 我方 fork host.c(iPad4 档案 1024x768@2x + rootViewContro
 # 构建指纹(每次唯一,便于用户目验"这二进制是不是刚部署的"):
 BUILD_TAG="pjs-$(git rev-parse --short HEAD 2>/dev/null || echo x)-$(date +%H%M%S)"
 DEFS="$DEFS -DPOCKET_BUILD_ID=\"$BUILD_TAG\""
-clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC \
+runlog 01-runtime.log clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC \
   -include $ROOT/upstream-spike/bundle/gen-ipad4/pocket_host_profile.h \
   $DEFS -DPOCKET_KEEP_AWAKE \
   -DPOCKET_LOGICAL_WIDTH=1024 -DPOCKET_LOGICAL_HEIGHT=768 -DPOCKET_RASTER_DENSITY=2 \
-  -c $ROOT/src/pjsup/runtime.c -o $OBJ/runtime.o 2>&1 | tee $LOGS/01-runtime.log
+  -c $ROOT/src/pjsup/runtime.c -o $OBJ/runtime.o
 
 echo "[2/5] compile 其余官方 host 目标(crt_globals/libc/qjs_program/guest)"
-clang $CFLAGS -c $ROOT/src/pjsup/crt_globals.c -o $OBJ/crt_globals.o 2>&1 | tee $LOGS/02-crt-globals.log
-clang $CFLAGS -c $ROOT/src/pjsup/libc.c        -o $OBJ/libc.o        2>&1 | tee $LOGS/03-libc.log
-clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC \
+runlog 02-crt-globals.log clang $CFLAGS -c $ROOT/src/pjsup/crt_globals.c -o $OBJ/crt_globals.o
+runlog 03-libc.log clang $CFLAGS -c $ROOT/src/pjsup/libc.c -o $OBJ/libc.o
+runlog 04-qjs-program.log clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC \
   -include $ROOT/upstream-spike/bundle/gen-ipad4/pocket_host_profile.h \
   $DEFS -DPOCKET_RASTER_DENSITY=2 \
-  -c $CLONE/programs/native/quickjs/pocket_qjs_program.c -o $OBJ/pocket_qjs_program.o 2>&1 | tee $LOGS/04-qjs-program.log
-clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC -DPOCKET_QJS_BELLARD \
-  -c $CLONE/engine/guest-quickjs/src/guest.c -o $OBJ/pocket_guest_quickjs.o 2>&1 | tee $LOGS/05-guest.log
+  -c $CLONE/programs/native/quickjs/pocket_qjs_program.c -o $OBJ/pocket_qjs_program.o
+runlog 05-guest.log clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC -DPOCKET_QJS_BELLARD \
+  -c $CLONE/engine/guest-quickjs/src/guest.c -o $OBJ/pocket_guest_quickjs.o
 
 echo "[3/5] 内嵌载荷:官方 framework guest JS(+NUL) / pak → __DATA,__pocket_js / __pocket_pak"
 # 载荷:默认官方 framework 真 .pkb 剥出的两节(app.real.js/app.real.pak,
@@ -67,7 +77,7 @@ cp "$PAK_SRC" $OBJ/app.pak
 ls -l $OBJ/app.js.bin $OBJ/app.pak
 
 echo "[4/5] link(ld64 + OpenGLES + 两个 sectcreate)"
-$LD64 -arch armv7s -platform_version ios 10.3 10.3 -e _main -undefined dynamic_lookup \
+runlog 06-link.log $LD64 -arch armv7s -platform_version ios 10.3 10.3 -e _main -undefined dynamic_lookup \
   -F$SDK/System/Library/Frameworks -F$SDK/System/Library/PrivateFrameworks \
   -L$SDK/usr/lib -L$SDK/usr/lib/system \
   -framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics \
@@ -79,7 +89,7 @@ $LD64 -arch armv7s -platform_version ios 10.3 10.3 -e _main -undefined dynamic_l
   $OBJ/pocket_qjs_program.o $OBJ/pocket_guest_quickjs.o \
   "$QJS_OBJ/quickjs.o" "$QJS_OBJ/dtoa.o" "$QJS_OBJ/libregexp.o" \
   "$QJS_OBJ/libunicode.o" "$QJS_OBJ/cutils.o" "$QJS_OBJ/quickjs-libc.o" \
-  "$RUST_A" 2>&1 | tee $LOGS/06-link.log
+  "$RUST_A"
 
 echo "[5/5] verify(file / CpuSubType / 两个 section / 关键符号 / 未定义表)"
 file "$OUT" | tee $LOGS/07-verify.log
