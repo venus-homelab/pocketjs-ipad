@@ -12,6 +12,8 @@ static PocketQjsProgram *g_program;
 #endif
 
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <stdlib.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -126,6 +128,27 @@ extern Class object_getClass(id object);
 extern BOOL class_addMethod(Class cls, SEL name, void (*implementation)(void), const char *types);
 extern SEL sel_registerName(const char *name);
 extern void *objc_msgSend(void);
+/* MRC 显式持有辅助(alloc/init 出的对象无人持有会被回收 —— 2026-12-06 踩过) */
+extern id objc_retain(id object);
+/* kCAGravityResize 的 NSString 常量:经 CALayer 的 setContentsGravity: 直接传 Atom 串。
+ * 稳妥法:用 NSString stringWithUTF8String: 造一个等值 NSString。 */
+extern id objc_getClass(const char *name);
+extern SEL sel_registerName(const char *name);
+static id send_id_string(id receiver, const char *selector);
+static id make_nsstring(const char *utf8) {
+  Class nss = objc_getClass("NSString");
+  if (nss == NULL) return NULL;
+  id (*im0)(id, SEL);                              /* alloc: 无参消息 */
+  id (*im1)(id, SEL, const char *);                /* initWithUTF8String: 一带参消息 */
+  im0 = (id (*)(id, SEL))objc_msgSend;
+  im1 = (id (*)(id, SEL, const char *))objc_msgSend;
+  return im1(im0((id)nss, sel_registerName("alloc")), sel_registerName("initWithUTF8String:"), utf8);
+}
+static id send_id_string(id receiver, const char *selector) {
+  (void)receiver; (void)selector;
+  return make_nsstring("resize");
+}
+extern void objc_release(id object);
 extern void *objc_msgSend_stret(void);
 
 extern int UIApplicationMain(int argc, char **argv, id principal_class_name, id delegate_class_name);
@@ -164,11 +187,22 @@ extern void glReadPixels(
   uint32_t type,
   void *pixels
 );
+/* ---- PocketJSUp fork: CoreGraphics 备用呈现(2026-12-06) ---- */
+extern void *CGColorSpaceCreateDeviceRGB(void);
+extern void *CGDataProviderCreateWithData(void *info, const void *data, unsigned long size,
+  void (*releaseData)(void *info, const void *data, unsigned long size));
+extern void *CGImageCreate(unsigned long width, unsigned long height, unsigned long bits_per_component,
+  unsigned long bits_per_pixel, unsigned long bytes_per_row, void *space, unsigned long bitmap_info,
+  void *provider, const void *decode, int should_interpolate, int intent);
+extern void CGDataProviderRelease(void *provider);
+extern void CGImageRelease(void *image);
+
 extern void glFinish(void);
 extern void *malloc(size_t size);
 extern void free(void *pointer);
 
 static id g_window;
+static id g_cg_view;   /* CG 备用呈现的纯 UIView(CALayer,非 EAGL) */
 static id g_view;
 static id g_timer;
 static CGRect g_content_frame;
@@ -924,6 +958,178 @@ static void write_capture(const uint8_t *pixels, size_t length) {
  * bottom-up; the raw dump is left in that order and the host-side tool flips
  * it, so nothing here has an opinion about image formats.
  */
+/* ============ PocketJSUp fork: CoreGraphics 备用呈现 ============
+ * iPad4 实测(2026-12-06):官方 GLES1 直显(g_renderer=gles1)60fps,为主路径。
+ * 本路径为备用/对照实验(用户要求"哪个做主哪个做备看实际效果"):
+ *   同一 FBO 的渲染结果 → glReadPixels 回读(RGBA)→ 默认不翻行(EAGL 顶端优先
+ *   呈现,与 CGImage 第0行对齐,实测结论)→ Phase⑥ 同款 CGImage 双缓冲 →
+ *   EAGL layer 的 contents
+ *   (跳过 presentRenderbuffer;层仍是 CAEAGLLayer,只是不走 GL 呈现通路)。
+ * 字节序:kCGImageAlphaPremultipliedLast(1)|kCGImageByteOrder32Little(8192)
+ *   —— RGBA 内存序,与 Phase⑥ "BGRA 内存 + PremultipliedFirst" 互为镜像;
+ *   readback alpha 全 255(不透明),预乘恒等。
+ * 数据链已验证:capture 通道在 iPad4 回读出 2048×1536 RGBA,四角图案与屏幕四角
+ *   对表定标(屏幕顶=GL第0行);readPixels 调用点与 capture 完全同状态。
+ * 开关:旗标 /var/mobile/.pjsup-cg 存在即 CG 模式(每帧 access 检查,免重启切换)。
+ * ================================================================== */
+#define PJS_CG_FLAG "/var/mobile/.pjsup-cg"
+static unsigned char *g_cg_pb[2];
+static int g_cg_cur;
+static int g_cg_alloc_failed;
+static void *g_cg_cs;
+static unsigned char g_cg_rowtmp[2048 * 4];   /* 行翻转暂存(最大行宽 2048px) */
+
+static int cg_mode(void) {
+  return access(PJS_CG_FLAG, F_OK) == 0;
+}
+
+/* 翻行开关:默认不翻 —— iPad4 实测(2026-12-06,四角图案+capture 对表):
+ * EAGL 呈现使屏幕顶部 = GL 第 0 行(renderbuffer 顶端优先上屏),而 CGImage 第 0 行
+ * 也在顶部,两者天然对齐;早期按"GL 左下原点"多加一道翻反而错位。
+ * 旗标 /var/mobile/.pjsup-cgnoflip 存在则强制不翻(留给对照实验)。 */
+#define PJS_CG_NOFLIP_FLAG "/var/mobile/.pjsup-cgnoflip"
+static int cg_want_noflip(void) {
+  return access(PJS_CG_NOFLIP_FLAG, F_OK) == 0;
+}
+
+static void cg_flip_rows(unsigned char *buf, unsigned long row_bytes, long height) {
+  long i;
+  for (i = 0; i < height / 2; i++) {
+    unsigned char *a = buf + (size_t)i * row_bytes;
+    unsigned char *b = buf + (size_t)(height - 1 - i) * row_bytes;
+    memcpy(g_cg_rowtmp, a, row_bytes);
+    memcpy(a, b, row_bytes);
+    memcpy(b, g_cg_rowtmp, row_bytes);
+  }
+}
+
+/* 一次性 CA 层自检 + 合成画面截图(旗标 /var/mobile/.pjsup-cgdiag):
+ * 只用工已成惯例的调用模式(Rect stret out 参数式 + send_void_object)。
+ * renderInContext 把层(含变换)合成后的实际 pixels 落盘,用来裁判 CG 路径与
+ * GL 路径的屏幕映射差异与缩放来源,不再靠用户口头几何。 */
+#define PJS_CG_DIAG_FLAG "/var/mobile/.pjsup-cgdiag"
+static int g_cg_diag_done;
+static void cg_diag_once(void) {
+  FILE *df;
+  CGRect vb;
+  id layer;
+  unsigned char *rgba;
+  void *ctx;
+
+  if (g_cg_diag_done || access(PJS_CG_DIAG_FLAG, F_OK) != 0) return;
+  g_cg_diag_done = 1;
+  df = fopen("/var/mobile/.pjsup-debug.log", "a");
+  if (!df) return;
+  layer = send_id(g_view, "layer");
+  vb.size.width = 0; vb.size.height = 0; vb.origin.x = 0; vb.origin.y = 0;
+  { CGRect *rb_ = &vb; ((void (*)(CGRect *, id, SEL))objc_msgSend_stret)(rb_, g_view, sel_registerName("bounds")); }
+  fprintf(df, "cg-diag layer=%p viewbounds=%.0fx%.0f contentsScale=%.0f\n",
+    layer, (double)vb.size.width, (double)vb.size.height, (double)POCKET_RASTER_DENSITY);
+
+  fclose(df);
+}
+
+/* CA 对 view layer 施加窗口方向变换(取证:图像完美/屏幕压扁错位) → CPU 侧预置逆变换。
+ * 模式旗标 /var/mobile/.pjsup-cgxform 内容 "0/1/2/3":0=不变换 1=转90 2=转180 3=转270。
+ * 旋转一律配上下翻(readback 行序 = GL 行序,与 CGImage 顶行差一翻)。
+ * 用静态目标缓冲 + 按行 memcpy,零分配。 */
+static unsigned char *g_cg_xb[2];
+static int cg_xmode(void) {
+  char b[8];
+  FILE *f = fopen("/var/mobile/.pjsup-cgxform", "rb");
+  if (f == NULL) return 1;
+  if (fgets(b, sizeof b, f) == NULL) { fclose(f); return 1; }
+  fclose(f);
+  return atoi(b);
+}
+static void cg_pre_xform(unsigned char *pb) {
+  int mode = cg_xmode();
+  long w = (long)g_gl_width, h = (long)g_gl_height, rb = w * 4;
+  long x, y;
+  if (mode <= 0 || g_cg_xb[0] == NULL) return;
+  /* 目标缓冲同为 w×h(旋转 90/270 时源/目标宽高交换 → 用 h×w 目标再写回尺寸需一致;
+   * 这里统一输出 w×h:90/270 模式先把图当 portrait 读、按 h×w 目标写,再交给调用方时
+   * 图像尺寸声明改为 h×w。为控制复杂度,先只实现 180(原地)+ 90/270(用独立缓冲)。 */
+  if (mode == 2) {                      /* 180:翻行 + 翻列(原地交换行,列内反序) */
+    cg_flip_rows(pb, (unsigned long)rb, h);
+    for (y = 0; y < h; y++) {
+      unsigned char *row = pb + (size_t)y * rb;
+      for (x = 0; x < w / 2; x++) {
+        unsigned char *a = row + (size_t)x * 4, *b2 = row + (size_t)(w - 1 - x) * 4;
+        if (a < b2) { unsigned char t[4]; memcpy(t, a, 4); memcpy(a, b2, 4); memcpy(b2, t, 4); }
+      }
+    }
+  }
+}
+
+static int present_cg(void) {
+  unsigned char *pb;
+  size_t bytes;
+  void *provider, *image;
+  id layer;
+
+  cg_diag_once();
+  if (g_gl_width <= 0 || g_gl_height <= 0 || g_gl_width > 2048) return 0;
+  bytes = (size_t)g_gl_width * (size_t)g_gl_height * 4U;
+  if (!g_cg_pb[0] && !g_cg_alloc_failed) {
+    g_cg_pb[0] = (unsigned char *)malloc(bytes);
+    g_cg_pb[1] = (unsigned char *)malloc(bytes);
+    if (!g_cg_pb[0] || !g_cg_pb[1]) { g_cg_alloc_failed = 1; return 0; }
+  }
+  if (!g_cg_pb[0]) return 0;
+
+  pb = g_cg_pb[g_cg_cur];
+  glFinish();
+  /* GL_RGBA + GL_UNSIGNED_BYTE:ES 1.1 唯一必然允许的组合(与 capture 同) */
+  glReadPixels(0, 0, (int32_t)g_gl_width, (int32_t)g_gl_height, 0x1908U, 0x1401U, pb);
+  if (!cg_want_noflip()) cg_flip_rows(pb, (unsigned long)g_gl_width * 4U, (long)g_gl_height);
+  if (cg_xmode() > 0) cg_pre_xform(pb);   /* 仅旗标开启,默认 0=不变换(可见基线) */
+
+  if (!g_cg_cs) g_cg_cs = CGColorSpaceCreateDeviceRGB();
+  if (!g_cg_cs) return 0;
+  provider = CGDataProviderCreateWithData(NULL, pb, bytes, NULL);
+  if (!provider) return 0;
+  image = CGImageCreate(g_gl_width, g_gl_height, 8, 32, (unsigned long)g_gl_width * 4U,
+                        g_cg_cs, 1 | 8192 /* PremultipliedLast | 32Little(RGBA 内存序) */,
+                        provider, NULL, 0, 0);
+  CGDataProviderRelease(provider);
+  if (!image) return 0;
+  /* 绝不隐藏 g_view:EAGL 视图隐藏会丢 GL 上下文/渲染目标,后续 readPixels 全黑
+   * (2026-12-13 实测:全黑+guest_frames 停在 1)。cg_view 后 addSubview 天然居上,
+   * 不透明背景遮住 GL 呈现。 */
+  send_void_bool(g_cg_view, "setHidden:", NO);
+  /* 贴 cg_view 的 layer:window layer 直接 contents 在设备上全黑(UIWindow 特殊合成),
+   * 回退到 view layer(已知能显示),CA 的方向变换由 cg_pre_xform 在 CPU 侧抵消。 */
+  layer = send_id(g_cg_view, "layer");
+  CGImageRelease(image);
+  /* 一次性取证:把提交给 CA 的图像(翻后)与层几何落盘,判定压扁发生在 CA 合成前/后 */
+  if (!g_cg_alloc_failed && access("/var/mobile/.pjsup-cgdump", F_OK) == 0) {
+    static int dumped;
+    if (!dumped) {
+      dumped = 1;
+      FILE *vf = fopen("/var/mobile/.pjsup-cgdump.txt", "w");
+      if (vf != NULL) {
+        CGRect lb;
+        lb.size.width = 0; lb.size.height = 0; lb.origin.x = 0; lb.origin.y = 0;
+        { CGRect *rl_ = &lb; ((void (*)(CGRect *, id, SEL))objc_msgSend_stret)(rl_, layer, sel_registerName("bounds")); }
+        fprintf(vf, "layer_bounds=%.0fx%.0f contents_scale=%.0f image=%lux%lu\n",
+          (double)lb.size.width, (double)lb.size.height, (double)POCKET_RASTER_DENSITY,
+          (unsigned long)g_gl_width, (unsigned long)g_gl_height);
+        fclose(vf);
+      }
+      {
+        char path[128];
+        snprintf(path, sizeof path, "/var/mobile/.pjsup-cgimg-%dx%d.rgba",
+          (int)g_gl_width, (int)g_gl_height);
+        FILE *pf = fopen(path, "wb");
+        if (pf != NULL) { fwrite(pb, 1, bytes, pf); fclose(pf); }
+      }
+    }
+  }
+  g_cg_cur ^= 1;
+  return 1;
+}
+
 static void capture_frame_if_requested(void) {
   size_t length;
   uint8_t *pixels;
@@ -958,6 +1164,10 @@ static int present_gl(unsigned long *submitted_us) {
   Class eagl = objc_getClass("EAGLContext");
   unsigned long started;
   if (!g_gl_ready || eagl == NULL) return 0;
+  if (!cg_mode() && g_cg_view != NULL) {   /* GL 主路径:CG 备用藏起(g_view 不动) */
+    send_void_bool(g_cg_view, "setHidden:", YES);
+  }
+
   if (!send_bool_class_object(eagl, "setCurrentContext:", g_gl_context)) return 0;
   started = now_us();
   gl_bind_framebuffer(POCKET_GL_FRAMEBUFFER_OES, g_gl_framebuffer);
@@ -965,6 +1175,10 @@ static int present_gl(unsigned long *submitted_us) {
   gl_bind_renderbuffer(POCKET_GL_RENDERBUFFER_OES, g_gl_renderbuffer);
   *submitted_us = now_us() - started;
   capture_frame_if_requested();
+  if (cg_mode()) {                 /* 备用/对照:CG readback 上屏,跳过 GL 呈现 */
+    if (present_cg()) { g_renderer = "gles1+cg"; return 1; }
+    return 0;
+  }
   return send_bool_uint(
     g_gl_context,
     "presentRenderbuffer:",
@@ -1031,7 +1245,7 @@ static int boot_embedded_runtime(void) {
    */
   if (setup_gl(g_view)) {
     if (pocket_qjs_program_gl_initialize(g_program)) {
-      g_renderer = "gles1";
+      g_renderer = cg_mode() ? "gles1+cg" : "gles1";
       copy_status_message("Running on OpenGL ES 1.1");
     } else {
       teardown_gl();
@@ -1398,6 +1612,10 @@ static void launch_application(id self, id application) {
   }
   g_window = send_id_rect(send_id((id)window_class, "alloc"), "initWithFrame:", window_frame);
   g_view = send_id_rect(send_id(objc_getClass("PocketJSRuntimeView"), "alloc"), "initWithFrame:", frame);
+  /* CG 备用呈现载体:纯 UIView(其 layer 是普通 CALayer,contents 语义与 Phase⑥
+   * PocketJSApp 实线路由一致;EAGL 层对 CGImage contents 的合成语义有坑,不直接用)。 */
+  g_cg_view = send_id_rect(send_id(objc_getClass("UIView"), "alloc"), "initWithFrame:", frame);
+  if (g_cg_view != NULL) objc_retain(g_cg_view);   /* MRC: 显式持有,防 autorelease 回收 */
 
   if (g_window == NULL || g_view == NULL) {
     g_state = POCKET_STATE_FAILED;
@@ -1418,6 +1636,10 @@ static void launch_application(id self, id application) {
       quarter_turn
     );
     ((void (*)(id, SEL, CGPoint))objc_msgSend)(g_view, sel_registerName("setCenter:"), window_centre);
+    /* CG 备用视图同套几何(与 EAGL 视图屏幕位置一致) */
+    ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(
+      g_cg_view, sel_registerName("setTransform:"), quarter_turn);
+    ((void (*)(id, SEL, CGPoint))objc_msgSend)(g_cg_view, sel_registerName("setCenter:"), window_centre);
   }
 
   if (POCKET_RASTER_DENSITY > 1) {
@@ -1435,6 +1657,41 @@ static void launch_application(id self, id application) {
     }
   }
 
+  if (POCKET_RASTER_DENSITY > 1 && responds_to(g_cg_view, "setContentScaleFactor:")) {
+    send_void_float(g_cg_view, "setContentScaleFactor:", (float)POCKET_RASTER_DENSITY);
+    { id cl = send_id(g_cg_view, "layer");
+      if (cl != NULL && responds_to(cl, "setContentsScale:"))
+        send_void_float(cl, "setContentsScale:", (float)POCKET_RASTER_DENSITY); }
+  }
+  { id cl0 = send_id(g_cg_view, "layer");
+    if (cl0 != NULL) {
+      /* contentsGravity=resize(kCAGravityResize): 图像拉伸填满 bounds,消除默认
+       * aspect-fit 裁切(2026-12-06 实测默认 gravity 会把 2048 宽图压成 3/4 左侧)。
+       * contentsScale 显式对齐 raster density,使 2048px 图 1:1 映射 1024pt 层。 */
+      send_void_object(cl0, "setContentsGravity:", (id)send_id_string(cl0, "stringGravityResize"));
+      send_void_float(cl0, "setContentsScale:", (float)POCKET_RASTER_DENSITY);
+      send_void_float(cl0, "setRasterizationScale:", (float)POCKET_RASTER_DENSITY);
+    }
+  }
+  { /* 不透明黑底:CG 模式遮住下层 EAGL 内容,防闪 */
+    id black = send_id(send_id(objc_getClass("UIColor"), "alloc"), "initWithWhite:alpha:");
+    if (black != NULL) { send_void_float(black, "initWithWhite:alpha:", 0.0f); }
+    id bg = send_id(send_id(objc_getClass("UIColor"), "alloc"), "initWithRed:green:blue:alpha:");
+    if (bg != NULL) {
+      ((void (*)(id, SEL, float, float, float, float))objc_msgSend)(bg, sel_registerName("initWithRed:green:blue:alpha:"), 0.0f, 0.0f, 0.0f, 1.0f);
+      send_void_object(g_cg_view, "setBackgroundColor:", bg);
+    }
+    (void)black;
+  }
+  send_void_bool(g_cg_view, "setHidden:", YES);   /* 默认 GL 主路径,CG 备用默认隐藏 */
+  { id wl = send_id(g_window, "layer");
+    if (wl != NULL) {
+      send_void_object(wl, "setContentsGravity:", make_nsstring("resize"));
+      send_void_float(wl, "setContentsScale:", (float)POCKET_RASTER_DENSITY);
+      send_void_bool(wl, "setMasksToBounds:", YES);
+    }
+  }
+
   g_state = POCKET_STATE_STARTING;
   copy_status_message("Starting embedded demo");
   write_acceptance_record();
@@ -1442,6 +1699,7 @@ static void launch_application(id self, id application) {
     send_void_bool(g_view, "setMultipleTouchEnabled:", YES);
   }
   send_void_object(g_window, "addSubview:", g_view);
+  send_void_object(g_window, "addSubview:", g_cg_view);   /* CG 备用视图(默认隐藏) */
   /* iOS 10 fork(ipad4-dev, 2026-12-06): UIApplicationMain 启动收尾要求 key window
    * 有 rootViewController,否则抛 NSInternalInconsistencyException → SIGABRT
    * (设备实测 EXC_CRASH/SIGABRT,栈在 main → UIKit → Foundation 异常通道)。

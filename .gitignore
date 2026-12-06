@@ -8,3 +8,9 @@ tools/*.asm
 rust/pocketcore/target/
 solid-host/node_modules/
 dist/
+__pycache__/
+*.pyc
+dist/pjsup-obj/
+dist/pjsup-logs/
+dist/PocketJSUpB
+dist/pjsupb-obj/
