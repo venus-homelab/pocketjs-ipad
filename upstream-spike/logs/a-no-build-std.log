@@ -1,0 +1,256 @@
+warning: unused workspace dependency `base64`
+   --> Cargo.toml:257:1
+    |
+257 | base64 = "0.23"
+    | ^^^^^^
+    |
+    = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `base64`
+warning: unused workspace dependency `note-widget`
+   --> Cargo.toml:173:1
+    |
+173 | note-widget = { path = "engine/pocket3d/examples/note-widget", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `note-widget`
+warning: unused workspace dependency `pocket-apple`
+   --> Cargo.toml:174:1
+    |
+174 | pocket-apple = { path = "platforms/apple", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-apple`
+warning: unused workspace dependency `pocket-draw-ops`
+   --> Cargo.toml:175:1
+    |
+175 | pocket-draw-ops = { path = "engine/render/draw-ops", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-draw-ops`
+warning: unused workspace dependency `pocket-driver-kit`
+   --> Cargo.toml:177:1
+    |
+177 | pocket-driver-kit = { path = "engine/driver-kit", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-driver-kit`
+warning: unused workspace dependency `pocket-glyph-pages`
+   --> Cargo.toml:181:1
+    |
+181 | pocket-glyph-pages = { path = "engine/render/glyph-pages", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-glyph-pages`
+warning: unused workspace dependency `pocket-guest-jsc`
+   --> Cargo.toml:183:1
+    |
+183 | pocket-guest-jsc = { path = "engine/guest-jsc", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-guest-jsc`
+warning: unused workspace dependency `pocket-idf-runtime`
+   --> Cargo.toml:184:1
+    |
+184 | pocket-idf-runtime = { path = "programs/esp-idf/archive", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-idf-runtime`
+warning: unused workspace dependency `pocket-linux-kms`
+   --> Cargo.toml:191:1
+    |
+191 | pocket-linux-kms = { path = "programs/linux-kms", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-linux-kms`
+warning: unused workspace dependency `pocket-linux-worker`
+   --> Cargo.toml:190:1
+    |
+190 | pocket-linux-worker = { path = "platforms/linux/worker", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-linux-worker`
+warning: unused workspace dependency `pocket-native-program`
+   --> Cargo.toml:236:1
+    |
+236 | pocket-native-program = { path = "programs/native/runtime", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-native-program`
+warning: unused workspace dependency `pocket-posix-svc-wire`
+   --> Cargo.toml:170:1
+    |
+170 | pocket-posix-svc-wire = { path = "platforms/posix/svc-wire", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-posix-svc-wire`
+warning: unused workspace dependency `pocket-present`
+   --> Cargo.toml:198:1
+    |
+198 | pocket-present = { path = "engine/present", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-present`
+warning: unused workspace dependency `pocket-rg-ds-plus`
+   --> Cargo.toml:192:1
+    |
+192 | pocket-rg-ds-plus = { path = "programs/rg-ds-plus", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-rg-ds-plus`
+warning: unused workspace dependency `pocket-sifli-runtime`
+   --> Cargo.toml:208:1
+    |
+208 | pocket-sifli-runtime = { path = "programs/sifli/archive", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-sifli-runtime`
+warning: unused workspace dependency `pocket-sim`
+   --> Cargo.toml:209:1
+    |
+209 | pocket-sim = { path = "engine/sim", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-sim`
+warning: unused workspace dependency `pocket-solid-aot-lab`
+   --> Cargo.toml:210:1
+    |
+210 | pocket-solid-aot-lab = { path = "apps/solid-aot-lab", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-solid-aot-lab`
+warning: unused workspace dependency `pocket-stage`
+   --> Cargo.toml:212:1
+    |
+212 | pocket-stage = { path = "engine/pocket3d/examples/handheld", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-stage`
+warning: unused workspace dependency `pocket-tex-cache`
+   --> Cargo.toml:213:1
+    |
+213 | pocket-tex-cache = { path = "engine/render/tex-cache", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-tex-cache`
+warning: unused workspace dependency `pocket-vrm`
+   --> Cargo.toml:219:1
+    |
+219 | pocket-vrm = { path = "engine/vrm", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-vrm`
+warning: unused workspace dependency `pocket-vue-sfc-lab`
+   --> Cargo.toml:220:1
+    |
+220 | pocket-vue-sfc-lab = { path = "apps/vue-sfc-lab", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-vue-sfc-lab`
+warning: unused workspace dependency `pocket-web-wgpu`
+   --> Cargo.toml:222:1
+    |
+222 | pocket-web-wgpu = { path = "engine/pocket3d/crates/pocket-web-wgpu", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket-web-wgpu`
+warning: unused workspace dependency `pocket3d-title`
+   --> Cargo.toml:228:1
+    |
+228 | pocket3d-title = { path = "engine/pocket3d/crates/pocket3d-title", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket3d-title`
+warning: unused workspace dependency `pocket3d-world`
+   --> Cargo.toml:229:1
+    |
+229 | pocket3d-world = { path = "engine/pocket3d/crates/pocket3d-world", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocket3d-world`
+warning: unused workspace dependency `pocketbook-host`
+   --> Cargo.toml:193:1
+    |
+193 | pocketbook-host = { path = "programs/pocketbook", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocketbook-host`
+warning: unused workspace dependency `pocketjs-gba`
+   --> Cargo.toml:231:1
+    |
+231 | pocketjs-gba = { path = "programs/gba", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocketjs-gba`
+warning: unused workspace dependency `pocketjs-gba-bake`
+   --> Cargo.toml:232:1
+    |
+232 | pocketjs-gba-bake = { path = "tools/build/gba/bake", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocketjs-gba-bake`
+warning: unused workspace dependency `pocketjs-ipodnano-preview`
+   --> Cargo.toml:234:1
+    |
+234 | pocketjs-ipodnano-preview = { path = "programs/ipodnano/preview", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocketjs-ipodnano-preview`
+warning: unused workspace dependency `pocketjs-psp`
+   --> Cargo.toml:235:1
+    |
+235 | pocketjs-psp = { path = "programs/psp", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocketjs-psp`
+warning: unused workspace dependency `pocketjs-vita`
+   --> Cargo.toml:237:1
+    |
+237 | pocketjs-vita = { path = "programs/vita", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocketjs-vita`
+warning: unused workspace dependency `pocketjs-wasm`
+   --> Cargo.toml:238:1
+    |
+238 | pocketjs-wasm = { path = "programs/web/wasm", version = "0.17.0", default-features = false }
+    | ^^^^^^^^^^^^^
+    |
+help: consider removing the workspace dependency `pocketjs-wasm`
+warning: unused workspace dependency `uihost`
+   --> Cargo.toml:239:1
+    |
+239 | uihost = { path = "engine/pocket3d/examples/uihost", version = "0.17.0", default-features = false }
+    | ^^^^^^
+    |
+help: consider removing the workspace dependency `uihost`
+warning: workspace (manifest) generated 32 warnings
+    Updating `ustc` index
+    Updating git repository `https://github.com/pocket-nexus/rust-psp.git`
+    Skipping git submodule `https://github.com/rust-lang/rust` due to update strategy in .gitmodules
+    Updating git repository `https://github.com/pocket-nexus/quickjs-rs.git`
+    Updating git repository `https://github.com/simmsb/inkview-rs`
+    Updating git submodule `https://github.com/flxzt/pocketbook-sdks`
+ Downloading crates ...
+  Downloaded slotmap v1.1.1 (registry `ustc`)
+  Downloaded taffy v0.11.0 (registry `ustc`)
+   Compiling pocket-spec v0.17.0 (/home/hesper/ios-armv7-builder/tmp/pjs-upstream/engine/spec)
+   Compiling version_check v0.9.5
+   Compiling arrayvec v0.7.8
+error[E0463]: can't find crate for `core`
+ |
+ = note: the `armv7s-apple-ios` target may not be installed
+ = help: consider building the standard library from source with `cargo build -Zbuild-std`
+
+error[E0463]: can't find crate for `core`
+  --> /home/hesper/.cargo/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/arrayvec-0.7.8/src/lib.rs:29:1
+   |
+29 | extern crate core as std;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ can't find crate
+   |
+   = note: the `armv7s-apple-ios` target may not be installed
+   = help: consider building the standard library from source with `cargo build -Zbuild-std`
+
+For more information about this error, try `rustc --explain E0463`.
+error: could not compile `pocket-spec` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `arrayvec` (lib) due to 2 previous errors

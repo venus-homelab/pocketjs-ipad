@@ -52,6 +52,25 @@
 - **低可行(硬阻塞)** → 维持自研栈，官方仅作文档级参考；把我方 UI 层往官方
   framework 的**API 形态**靠拢(不引代码,只对齐开发体验)。
 
-## 5. 尖刺结论(待回填)
+## 5. 尖刺结论(2026-12-06,已回填)
 
-(子 agent 回来后填写:仓库体检 / 编译尝试矩阵 / 阻塞分级 / 判决 / 下一步)
+**判决：官方引擎 armv7s-apple-ios 编译可行度 = 高,硬阻塞 0 个。**
+
+- 引擎三 crate 全数编出 armv7s 产物(`llvm-readobj` 实测 `CPU_SUBTYPE_ARM_V7S (0xB)`)：
+  `pocketjs-core` 35.66s / `pocket-raster` 3.57s / 完整 `pocket-native-program`
+  staticlib 38.25s(LTO,9.45MB,ABI 符号齐全)。
+- 配方 delta(我们 pocketcore 的 `core,panic_abort` 不够)：引擎 `no_std + alloc`,
+  须 `-Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem`
+  + panic=abort；target JSON 照上游 armv7 那份仅改 `llvm-target` 与 `cpu: swift`。
+- 决定性先前艺术：上游已有在产 armv7/iOS 6.1.6(touch4)与已发布 ARMv6(iPhone 2G)
+  移植；armv7s 与上游 armv7 差两个字段。
+- 剩余风险 100% 在 C host/链接/部署侧(glES1 路径可用的,iPad4 SGX543MP2 支持)。
+- 全部证据与可复跑配方固化在仓库 **[upstream-spike/](../upstream-spike/README.md)**。
+
+## 6. 下一步(Phase⑦ 候选:链接期验证)
+
+按决策门(§4),判决=高 → 进入原型阶段。下一关卡:
+1. `libpocket_native_program.a` + 官方 touch4 C host,用**现代 iOS SDK** 链 armv7s
+   Mach-O(官方链 iOS 6 老 sysroot + ld-classic;我们已有现代 armv7s ld64 recipe)
+2. 最小活体：官方一个 demo 界面,经我们的 host 呈现出口(CoreGraphics 影子缓冲)上屏
+3. guest 侧:QuickJS C objects 外链与 armv7 变体需求在链接期一并确认
