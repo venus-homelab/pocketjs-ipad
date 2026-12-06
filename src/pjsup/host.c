@@ -206,6 +206,13 @@ static id g_cg_view;   /* CG 备用呈现的纯 UIView(CALayer,非 EAGL) */
 static id g_view;
 static id g_timer;
 static CGRect g_content_frame;
+/* iPad4 fork(2026-12-06): 启动方向感知 —— iOS 8+ 起 UIScreen.bounds 跟随界面方向,
+ * 启动时按 bounds 形状选逻辑视口(guest 计划与 host 档案均声明 [1024,768] 与
+ * [768,1024],boot 哪个都合法);启动后旋转冻结(rootVC subclass),因为 guest 的
+ * SCREEN_W/H 在 import 时读一次,热切换没有意义。以下两个是运行期真值,
+ * POCKET_LOGICAL_* 退为编译期兜底。 */
+static int g_logical_w = POCKET_LOGICAL_WIDTH;
+static int g_logical_h = POCKET_LOGICAL_HEIGHT;
 static PocketState g_state = POCKET_STATE_STARTING;
 static char g_status_message[POCKET_STATUS_CAPACITY];
 
@@ -331,6 +338,7 @@ static void write_acceptance_record(void) {
     "touch_down=%d\nlast_touch_x=%d\nlast_touch_y=%d\nlast_touch_hit=%d\n"
     "action_name=%s\naction_value=%d\naction_sequence=%lu\n"
     "renderer=%s\nclock=%s\nraster_density=%d\ndrawable_width=%ld\ndrawable_height=%ld\n"
+    "boot_logical=%dx%d\n"
     "frame_us=%lu\nsubmit_us=%lu\npresent_us=%lu\n"
     "window_frames=%lu\nwindow_us=%lu\n"
     "svc=%s\nerror=%s\n",
@@ -355,6 +363,8 @@ static void write_acceptance_record(void) {
     POCKET_RASTER_DENSITY,
     (long)g_drawable_width,
     (long)g_drawable_height,
+    g_logical_w,
+    g_logical_h,
     g_frame_us_mean,
     g_submit_us_mean,
     g_present_us_mean,
@@ -517,8 +527,8 @@ static void draw_status(CGContextRef context, CGRect bounds) {
   if (fill.size.width <= 0.0f || fill.size.height <= 0.0f) {
     fill.origin.x = 0.0f;
     fill.origin.y = 0.0f;
-    fill.size.width = (float)POCKET_LOGICAL_WIDTH;
-    fill.size.height = (float)POCKET_LOGICAL_HEIGHT;
+    fill.size.width = (float)g_logical_w;
+    fill.size.height = (float)g_logical_h;
   }
 
   if (g_state == POCKET_STATE_FAILED) {
@@ -570,8 +580,8 @@ static void logical_touch_point(CGPoint point, int *out_x, int *out_y) {
   float local_y = point.y;
   float view_width = g_content_frame.size.width;
   float view_height = g_content_frame.size.height;
-  int logical_width = POCKET_LOGICAL_WIDTH;
-  int logical_height = POCKET_LOGICAL_HEIGHT;
+  int logical_width = g_logical_w;
+  int logical_height = g_logical_h;
   int x;
   int y;
 
@@ -913,8 +923,8 @@ static int setup_gl(id view) {
     return 0;
   }
   if (
-    g_gl_width != POCKET_LOGICAL_WIDTH * POCKET_RASTER_DENSITY ||
-    g_gl_height != POCKET_LOGICAL_HEIGHT * POCKET_RASTER_DENSITY
+    g_gl_width != g_logical_w * POCKET_RASTER_DENSITY ||
+    g_gl_height != g_logical_h * POCKET_RASTER_DENSITY
   ) {
     teardown_gl();
     return 0;
@@ -1231,8 +1241,8 @@ static int boot_embedded_runtime(void) {
     java_script_length,
     pack,
     pack_length,
-    POCKET_LOGICAL_WIDTH,
-    POCKET_LOGICAL_HEIGHT,
+    g_logical_w,
+    g_logical_h,
 #ifdef POCKET_PACKAGE_RUNTIME
     (uint32_t)g_package_density
 #else
@@ -1287,8 +1297,8 @@ static void pocket_tick(id self, SEL command, id timer) {
     return;
   }
 
-  pocket_contacts_sample(&g_contacts, &snapshot, POCKET_LOGICAL_WIDTH, POCKET_LOGICAL_HEIGHT,
-    POCKET_LOGICAL_WIDTH, POCKET_LOGICAL_HEIGHT);
+  pocket_contacts_sample(&g_contacts, &snapshot, g_logical_w, g_logical_h,
+    g_logical_w, g_logical_h);
   pocket_input_frame *frame_input = &snapshot.frame;
   delivered_touch = frame_input->contact_count > 0;
   frame_started_us = now_us();
@@ -1383,7 +1393,7 @@ static PocketTouchSlot *touch_slot_for(id touch) {
 
 static void touch_slot_begin(PocketTouchSlot *slot, id touch, int x, int y) {
   if (!pocket_contact_event(&g_contacts, POCKET_TOUCH_DOWN, (int)(slot - g_touch_slots),
-        (float)x, (float)y, POCKET_LOGICAL_WIDTH, POCKET_LOGICAL_HEIGHT)) return;
+        (float)x, (float)y, g_logical_w, g_logical_h)) return;
   slot->touch = touch;
   slot->live = 1;
   if (touch_live_count() > g_touch_max_contacts) g_touch_max_contacts = touch_live_count();
@@ -1408,7 +1418,7 @@ static PocketTouchSlot *touch_slot_allocate(void) {
 
 static void touch_slot_move(PocketTouchSlot *slot, int x, int y) {
   pocket_contact_event(&g_contacts, POCKET_TOUCH_MOVE, (int)(slot - g_touch_slots),
-    (float)x, (float)y, POCKET_LOGICAL_WIDTH, POCKET_LOGICAL_HEIGHT);
+    (float)x, (float)y, g_logical_w, g_logical_h);
   slot->x = x;
   slot->y = y;
   g_touch_x = x;
@@ -1419,7 +1429,7 @@ static void touch_slot_end(PocketTouchSlot *slot, int x, int y) {
   if (!slot->live) return;
   touch_slot_move(slot, x, y);
   pocket_contact_event(&g_contacts, POCKET_TOUCH_UP, (int)(slot - g_touch_slots),
-    (float)x, (float)y, POCKET_LOGICAL_WIDTH, POCKET_LOGICAL_HEIGHT);
+    (float)x, (float)y, g_logical_w, g_logical_h);
   slot->touch = NULL;
   slot->live = 0;
   if (touch_live_count() == 0) {
@@ -1480,7 +1490,7 @@ static void visit_touch_cancelled(id self, id touch, int x, int y) {
   (void)self;
   if (!slot) return;
   pocket_contact_event(&g_contacts, POCKET_TOUCH_CANCEL, (int)(slot - g_touch_slots),
-    (float)x, (float)y, POCKET_LOGICAL_WIDTH, POCKET_LOGICAL_HEIGHT);
+    (float)x, (float)y, g_logical_w, g_logical_h);
   memset(slot, 0, sizeof *slot);
 }
 static void pocket_touches_cancelled(id self, SEL command, id touches, id event) {
@@ -1577,12 +1587,25 @@ static id start_display_link(void) {
   return send_id(link, "retain");
 }
 
+/* iPad4 fork(2026-12-06): rootVC 子类 —— shouldAutorotate=NO 把界面冻在启动方向
+ * (guest 的 SCREEN_W/H 在 import 期读一次,启动后转屏会让 drawable 形状与 boot
+ * 视口不符 → 画面错乱;换方向重启 app 即可)。supportedInterfaceOrientations 返回
+ * 全向(2|4|8|16),启动方向交给"持机方向 ∩ Info.plist"决定;iOS 32 位 BOOL
+ * 编码 "c",NSUInteger 编码 "L"。 */
+static signed char pjsup_root_vc_should_autorotate(id self, SEL command) {
+  (void)self; (void)command;
+  return 0;
+}
+static unsigned long pjsup_root_vc_supported_orientations(id self, SEL command) {
+  (void)self; (void)command;
+  return 2ul | 4ul | 8ul | 16ul;
+}
+
 static void launch_application(id self, id application) {
   (void)self;
   Class window_class = objc_getClass("UIWindow");
   CGRect frame;
   CGRect window_frame;
-  int landscape;
 
   if (g_window != NULL) {
     return;
@@ -1605,20 +1628,13 @@ static void launch_application(id self, id application) {
    * the CAEAGLLayer's drawable follows the view's bounds, so the GL path
    * gets exactly logical x density pixels either way.
    */
-  landscape = POCKET_LOGICAL_WIDTH > POCKET_LOGICAL_HEIGHT;
-  frame.origin.x = 0.0f;
-  frame.origin.y = 0.0f;
-  frame.size.width = (float)POCKET_LOGICAL_WIDTH;
-  frame.size.height = (float)POCKET_LOGICAL_HEIGHT;
-  g_content_frame = frame;
-  window_frame = frame;
-  if (landscape) {
-    /* iPad4/iOS10 fork(2026-12-06): iOS 8+ 起 UIScreen.bounds 跟随界面方向
-     * (横屏锁 Info.plist → 启动即 1024x768 landscape),不再是上游 iPod4/iOS 6
-     * 的恒竖屏语义。上游"竖形窗口 + quarter-turn"在 iOS 8+ 会被界面方向再转
-     * 一次 → 内容歪(帧取证:GL 光栅本身横排正常 row_std/col_std=9.5,
-     * 歪在呈现层)。修:窗口直接取屏幕 bounds(iOS 8+ 标准姿势),视图保持
-     * 逻辑 1024x768 不转;读不到屏幕则维持 landscape 形状的原 frame。 */
+  /* iPad4 fork(2026-12-06,两轮实证): 窗口/视图一律直取 UIScreen.bounds ——
+   * iOS 8+ 它跟随界面方向(横持 1024x768、竖持 768x1024);上游 iPod4/iOS 6 的
+   * "恒竖屏 UIScreen + 竖形窗口 + 手动 quarter-turn"在此语义下双重旋转(横屏
+   * 歪的根因,像素统计 row_std/col_std=9.5 实锤 GL 光栅本身是正的)。逻辑视口
+   * 按 bounds 形状推导,guest 计划与 host 档案均声明两个方向,boot 哪个都合法;
+   * 读不到屏幕时退回编译期 POCKET_LOGICAL_*(横屏形状)。 */
+  {
     id screen = send_id((id)objc_getClass("UIScreen"), "mainScreen");
     CGRect screen_bounds = {0.0f, 0.0f, 0.0f, 0.0f};
     if (screen != NULL) {
@@ -1626,9 +1642,18 @@ static void launch_application(id self, id application) {
         &screen_bounds, screen, sel_registerName("bounds"));
     }
     if (screen_bounds.size.width > 0.0f && screen_bounds.size.height > 0.0f) {
-      window_frame = screen_bounds;
+      frame = screen_bounds;
+    } else {
+      frame.origin.x = 0.0f;
+      frame.origin.y = 0.0f;
+      frame.size.width = (float)POCKET_LOGICAL_WIDTH;
+      frame.size.height = (float)POCKET_LOGICAL_HEIGHT;
     }
+    g_logical_w = (int)frame.size.width;
+    g_logical_h = (int)frame.size.height;
   }
+  g_content_frame = frame;
+  window_frame = frame;
   g_window = send_id_rect(send_id((id)window_class, "alloc"), "initWithFrame:", window_frame);
   g_view = send_id_rect(send_id(objc_getClass("PocketJSRuntimeView"), "alloc"), "initWithFrame:", frame);
   /* CG 备用呈现载体:纯 UIView(其 layer 是普通 CALayer,contents 语义与 Phase⑥
@@ -1706,11 +1731,24 @@ static void launch_application(id self, id application) {
   send_void_object(g_window, "addSubview:", g_cg_view);   /* CG 备用视图(默认隐藏) */
   /* iOS 10 fork(ipad4-dev, 2026-12-06): UIApplicationMain 启动收尾要求 key window
    * 有 rootViewController,否则抛 NSInternalInconsistencyException → SIGABRT
-   * (设备实测 EXC_CRASH/SIGABRT,栈在 main → UIKit → Foundation 异常通道)。
-   * iPod4/iOS 6.1.6 无此校验(官方 host 原样);我方 PocketJSApp 同款修法(设备实证)。
-   * 修:包一层裸 UIViewController 托住 g_view。 */
+   * (设备实测,栈在 main → UIKit → Foundation 异常通道)。子类冻结旋转(见
+   * pjsup_root_vc_should_autorotate 注),类对惰性注册一次。 */
   {
-    id vc = send_id(send_id(objc_getClass("UIViewController"), "alloc"), "init");
+    Class vc_cls = objc_getClass("PocketJSRootViewController");
+    if (vc_cls == NULL) {
+      vc_cls = objc_allocateClassPair(objc_getClass("UIViewController"),
+        "PocketJSRootViewController", 0);
+      if (vc_cls != NULL) {
+        class_addMethod(vc_cls, sel_registerName("shouldAutorotate"),
+          (void *)pjsup_root_vc_should_autorotate, "c@:");
+        class_addMethod(vc_cls, sel_registerName("supportedInterfaceOrientations"),
+          (void *)pjsup_root_vc_supported_orientations, "L@:");
+        objc_registerClassPair(vc_cls);
+      }
+    }
+    id vc = (vc_cls != NULL)
+      ? send_id(send_id(vc_cls, "alloc"), "init")
+      : send_id(send_id(objc_getClass("UIViewController"), "alloc"), "init");
     send_void_object(vc, "setView:", g_view);
     send_void_object(g_window, "setRootViewController:", vc);
   }
