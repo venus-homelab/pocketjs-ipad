@@ -16,6 +16,16 @@
 > 均为本仓自建)。相同的是架构思想——"QuickJS 客人 + Rust 核算力"；找官方运行时请移步
 > pocket-nexus/pocketjs。
 
+## 历程：移植验证 → 自研
+
+| 阶段 | 性质 |
+|---|---|
+| Phase① | **移植可行性验证**：UIKit app 路线被 iOS 10 scene 模型否决(未正规安装即 SIGKILL)，IOMobileFramebuffer 直显打通"能画像素"的物理通路 |
+| Phase② | **分界点**：官方组件零引入，改为自建两大件——QuickJS 官方源码交叉编译上 armv7s + pocketcore 自研 crate |
+| Phase③-⑥ | 全自研生长：触摸/60fps/SolidJS 组件树 → 独立 app(entitlements 三件套)→ 竖屏旋转/deb 打包/half-res 59fps |
+
+即：**血统上官方的移植项目，实现上从 Phase② 起是自研重写**。
+
 ## 成果一览
 
 | 能力 | 状态 |
