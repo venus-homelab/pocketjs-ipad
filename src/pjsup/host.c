@@ -976,6 +976,7 @@ static void write_capture(const uint8_t *pixels, size_t length) {
 static unsigned char *g_cg_pb[2];
 static int g_cg_cur;
 static int g_cg_alloc_failed;
+static int g_cg_visible;   /* CG 视图当前是否已显示(切换一次性) */
 static void *g_cg_cs;
 static unsigned char g_cg_rowtmp[2048 * 4];   /* 行翻转暂存(最大行宽 2048px) */
 
@@ -1079,7 +1080,8 @@ static int present_cg(void) {
   if (!g_cg_pb[0]) return 0;
 
   pb = g_cg_pb[g_cg_cur];
-  glFinish();
+  glFinish();   /* 必须有:无 glFinish 时实测 tick 循环停摆(guest_frames 停在 1)。
+                 * CG 备用路径 ~0.5s/帧是 iPad4 readback 带宽所限,备用定位本就非竞速。 */
   /* GL_RGBA + GL_UNSIGNED_BYTE:ES 1.1 唯一必然允许的组合(与 capture 同) */
   glReadPixels(0, 0, (int32_t)g_gl_width, (int32_t)g_gl_height, 0x1908U, 0x1401U, pb);
   if (!cg_want_noflip()) cg_flip_rows(pb, (unsigned long)g_gl_width * 4U, (long)g_gl_height);
@@ -1097,7 +1099,10 @@ static int present_cg(void) {
   /* 绝不隐藏 g_view:EAGL 视图隐藏会丢 GL 上下文/渲染目标,后续 readPixels 全黑
    * (2026-12-13 实测:全黑+guest_frames 停在 1)。cg_view 后 addSubview 天然居上,
    * 不透明背景遮住 GL 呈现。 */
-  send_void_bool(g_cg_view, "setHidden:", NO);
+  if (!g_cg_visible) {                 /* 视图切换只做一次:每帧 setHidden 会与 layout 互锁停 display link(实测) */
+    send_void_bool(g_cg_view, "setHidden:", NO);
+    g_cg_visible = 1;
+  }
   /* 贴 cg_view 的 layer:window layer 直接 contents 在设备上全黑(UIWindow 特殊合成),
    * 回退到 view layer(已知能显示),CA 的方向变换由 cg_pre_xform 在 CPU 侧抵消。 */
   layer = send_id(g_cg_view, "layer");
@@ -1164,8 +1169,9 @@ static int present_gl(unsigned long *submitted_us) {
   Class eagl = objc_getClass("EAGLContext");
   unsigned long started;
   if (!g_gl_ready || eagl == NULL) return 0;
-  if (!cg_mode() && g_cg_view != NULL) {   /* GL 主路径:CG 备用藏起(g_view 不动) */
+  if (!cg_mode() && g_cg_view != NULL && g_cg_visible) {  /* GL 主路径:CG 备用藏起(一次性) */
     send_void_bool(g_cg_view, "setHidden:", YES);
+    g_cg_visible = 0;
   }
 
   if (!send_bool_class_object(eagl, "setCurrentContext:", g_gl_context)) return 0;
