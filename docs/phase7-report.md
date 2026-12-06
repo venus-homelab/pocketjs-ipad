@@ -154,5 +154,17 @@ cat+exit,成功也 cat,输出不滤);构建调用侧不再用管道吃退出码�
   互不影响。
 - 自检设施:`$D/pocketjs.status`(build_id/boot_logical/几何/触摸计数)+ 抓帧
   capture→frame.rgba;二进制 BUILD_TAG = 部署身份铁证。
-- 待办:CoreGraphics 呈现模式(队列②);引擎/官方 C 源全量 vendor 进仓(队列③,
-  当前仍引用只读 clone 的 include 与 .c);列表底部留白(app 侧)。
+- 待办:列表底部留白(app 侧);同形互换的 180° 反转(竖屏已知边界)。
+
+## 引擎源码 vendor 进仓(收尾项,2026-12-06)
+
+`vendor/pocketjs-engine/`(4.0MB,74 文件):官方引擎快照(upstream commit
+`200083fd`,2026-12-05)+ fork 补丁态 + workspace 根三件(Cargo.toml/lock/
+rust-toolchain)+ 预编 armv7s staticlib(2.85MB)。`build-pjsup.sh` 全部 include/
+编译/链接路径已切到 vendor —— **构建脱离仓库外只读 clone,本仓自包含**。
+离线重编 Rust 的配方写进 vendor README(target json 与三道门仍在 upstream-spike/)。
+deb 1.2 随该二进制重打并 `dpkg -i` 升级验证(1.1→1.2)。
+
+- CG 备用呈现定稿:旗标 `/var/mobile/.pjsup-cg` 开关,修通后颜色/方向/触摸全对,
+  稳态 ~6fps / present≈471ms = tile-based GPU 同步回读全分辨率帧的物理瓶颈,
+  定位为 GLES 挂掉时的对照/兜底路径;主路径 GLES 直显 60fps。

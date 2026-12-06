@@ -99,10 +99,12 @@ demo/                     JS bundle 构建产物
 thirdparty/quickjs/       QuickJS 构建脚本与 armv7s 目标文件
 
 src/pjsup/                官方 ipodtouch4/host.c 的 iPad4 fork + runtime 包装 + 内嵌载荷〔Phase⑦〕
+vendor/pocketjs-engine/   官方引擎源码 vendored 副本(快照 200083fd + fork 补丁 + 预编 .a),
+                          构建已脱离仓库外 clone〔Phase⑦〕
 upstream-spike/           官方引擎 armv7s 编译/链接/.pkb/bun 链证据链(engine-fork.patch)〔Phase⑦〕
 scripts/build-pjsup.sh    Phase⑦ 构建(fork host + 官方 TU + 载荷内嵌 + ld64)
 scripts/build-pjsupdeb.sh Phase⑦ deb 打包(镜像 build-pjsdeb 语义)
-pkg/up-app/ pkg/up-deb/   Phase⑦ app 载荷(横屏锁 Info.plist)与 DEBIAN 模板
+pkg/up-app/ pkg/up-deb/   Phase⑦ app 载荷(全向 Info.plist)与 DEBIAN 模板
 ```
 
 ## 构建
@@ -122,9 +124,9 @@ sh scripts/build-pjsapp.sh                          # app 二进制(符号自检
 node scripts/build-solid.js                         # esbuild JS bundle
 sh scripts/build-pjsdeb.sh 1.1                      # deb
 
-# Phase⑦ 官方引擎线(前置:按 upstream-spike/ 各 README 编出引擎 staticlib 与 .pkb)
+# Phase⑦ 官方引擎线(引擎源码已 vendor 进仓,预编 staticlib 随仓;重建配方见 vendor README)
 sh scripts/build-pjsup.sh                           # dist/PocketJSUp(自检:关键符号/未解析表)
-sh scripts/build-pjsupdeb.sh 1.0                    # dist/pjsup_1.0_iphoneos-arm.deb
+sh scripts/build-pjsupdeb.sh 1.2                    # dist/pjsup_1.2_iphoneos-arm.deb
 ```
 
 ## 部署

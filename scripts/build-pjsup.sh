@@ -8,14 +8,14 @@ set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 export TMPDIR=$HOME/ios-armv7-builder/tmp          # 宿主 /tmp 是小配额 tmpfs
-CLONE=$HOME/ios-armv7-builder/tmp/pjs-upstream     # 只读 clone,勿改
+V=$ROOT/vendor/pocketjs-engine                       # 引擎源码 vendor 副本(2026-12-06 起脱离仓库外 clone)
 QJS_SRC=$HOME/homelab/tmp/qjs/quickjs-2025-04-26   # Bellard 谱系 quickjs 源码(仅取头文件)
 QJS_OBJ=$ROOT/thirdparty/quickjs/obj-armv7s        # 我方 quickjs armv7s 六件(仓内,已入库)
 IOS_TOOL=$HOME/ios-tool
 SDK=$IOS_TOOL/iPhoneOS10.3.sdk
 LD64=$IOS_TOOL/x-ld64/bin/x86_64-apple-darwin13.4.0-ld
 export LD_LIBRARY_PATH=$IOS_TOOL/x-libdispatch/lib:$IOS_TOOL/x-tapi/lib
-RUST_A=$CLONE/target/armv7s-apple-ios/release/libpocket_native_program.a
+RUST_A=$V/prebuilt/libpocket_native_program.a
 test -s "$RUST_A" || { echo "FATAL: 引擎 staticlib 缺失(重跑 upstream-spike/ 的编译配方)"; exit 1; }
 
 OUT=$ROOT/dist/PocketJSUp
@@ -34,9 +34,9 @@ runlog() {
 
 CFLAGS="-target armv7s-apple-ios10.3 -O2 -Wall -Wextra -Wno-unused-function
   -isysroot $SDK -fno-objc-arc -miphoneos-version-min=10.3 -D_GNU_SOURCE"
-INC="-I$CLONE/programs/native/quickjs -I$CLONE/programs/native/runtime/include
-  -I$CLONE/contracts/generated -I$CLONE/engine/guest-quickjs/include
-  -I$CLONE/programs/ipodtouch4 -I$ROOT/src/pjsup -I$ROOT/upstream-spike/bundle/gen-ipad4"
+INC="-I$V/programs/native/quickjs -I$V/programs/native/runtime/include
+  -I$V/contracts/generated -I$V/engine/guest-quickjs/include
+  -I$V/programs/ipodtouch4 -I$ROOT/src/pjsup -I$ROOT/upstream-spike/bundle/gen-ipad4"
 DEFS='-DPOCKETJS_TARGET_ID="ipad4-dev" -DPOCKETJS_HOST_ABI=12'
 
 echo "[1/5] compile 我方 fork host.c(iPad4 档案 1024x768@2x + rootViewController 补丁)"
@@ -55,9 +55,9 @@ runlog 03-libc.log clang $CFLAGS -c $ROOT/src/pjsup/libc.c -o $OBJ/libc.o
 runlog 04-qjs-program.log clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC \
   -include $ROOT/upstream-spike/bundle/gen-ipad4/pocket_host_profile.h \
   $DEFS -DPOCKET_RASTER_DENSITY=2 \
-  -c $CLONE/programs/native/quickjs/pocket_qjs_program.c -o $OBJ/pocket_qjs_program.o
+  -c $V/programs/native/quickjs/pocket_qjs_program.c -o $OBJ/pocket_qjs_program.o
 runlog 05-guest.log clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC -DPOCKET_QJS_BELLARD \
-  -c $CLONE/engine/guest-quickjs/src/guest.c -o $OBJ/pocket_guest_quickjs.o
+  -c $V/engine/guest-quickjs/src/guest.c -o $OBJ/pocket_guest_quickjs.o
 
 echo "[3/5] 内嵌载荷:官方 framework guest JS(+NUL) / pak → __DATA,__pocket_js / __pocket_pak"
 # 载荷:默认官方 framework 真 .pkb 剥出的两节(app.real.js/app.real.pak,
