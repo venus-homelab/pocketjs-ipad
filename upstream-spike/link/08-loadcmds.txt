@@ -1,0 +1,5 @@
+
+File: PocketJS-armv7s
+Format: Mach-O arm
+Arch: arm
+AddressSize: 32bit
