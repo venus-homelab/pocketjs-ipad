@@ -32,7 +32,10 @@ DEFS='-DPOCKETJS_TARGET_ID="ipad4-dev" -DPOCKETJS_HOST_ABI=12'
 echo "[1/5] compile 我方 fork host.c(iPad4 档案 1024x768@2x + rootViewController 补丁)"
 clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC \
   -include $ROOT/upstream-spike/bundle/gen-ipad4/pocket_host_profile.h \
-  $DEFS -DPOCKET_BUILD_ID='"pjs-ipad4-min"' -DPOCKET_KEEP_AWAKE \
+  # 构建指纹(每次唯一,便于用户目验"这二进制是不是刚部署的"):
+  # status.build_id 与 app 启动首帧的 copy_status_message 都会带它。
+  BUILD_TAG="pjs-$(git rev-parse --short HEAD 2>/dev/null || echo x)-$(date +%H%M%S)"
+  $DEFS -DPOCKET_BUILD_ID="\"$BUILD_TAG\"" -DPOCKET_KEEP_AWAKE \
   -DPOCKET_LOGICAL_WIDTH=1024 -DPOCKET_LOGICAL_HEIGHT=768 -DPOCKET_RASTER_DENSITY=2 \
   -c $ROOT/src/pjsup/runtime.c -o $OBJ/runtime.o 2>&1 | tee $LOGS/01-runtime.log
 
