@@ -4,6 +4,18 @@
 
 回答一个问题：legacy 设备能不能用上现代开发范式(反应式 UI、npm 构建链、Rust 核心)？——能，而且不需要 V8。
 
+> **项目起源**：本工程始于对官方 [PocketJS](https://github.com/pocket-nexus/pocketjs)
+> (MIT,1.9k★，"Bringing modern JavaScript UI everywhere"——QuickJS 客人 + Rust core
+> 负责 flexbox 布局并绘制每个像素 + SolidJS 默认内置，面向 PSP / PS Vita / 3DS 等设备，
+> [pocketjs.dev](https://pocketjs.dev)) 在 **iPad4(armv7s / iOS 10.3.3)上的移植可行性
+> 验证**(见 [docs/phase1-report.md](docs/phase1-report.md))：Phase① 参照了官方
+> `programs/ipodtouch4/host.c` 的 C host 手法(无 SDK 头、纯 runtime 字符串取类)。
+> 由于官方面向的 homebrew 目标与 iOS 10 的 scene 安全模型不兼容(路线 A 被 backboardd
+> scene 握手挡杀)，移植走向自研实现：**未引入官方任何代码或依赖**
+> (`@pocketjs/framework` 与其 Rust flexbox 引擎均未使用，QuickJS/SolidJS/pocketcore
+> 均为本仓自建)。相同的是架构思想——"QuickJS 客人 + Rust 核算力"；找官方运行时请移步
+> pocket-nexus/pocketjs。
+
 ## 成果一览
 
 | 能力 | 状态 |
@@ -88,7 +100,9 @@ sh scripts/deploy-pjsapp.sh        # 手动部署: 产物非空校验 → 传输
 
 ## 对上游的改动(可审计)
 
-只碰过 QuickJS 一处(其余全部自研)：
+只碰过 QuickJS 一处(其余全部自研)；与官方 PocketJS(pocket-nexus)的关系是
+**零代码共用的移植参照**——Phase① 参考其 `programs/ipodtouch4/host.c` 的 C host
+手法，未引入其任何代码/依赖：
 
 | 上游 | 改动 | 说明 |
 |---|---|---|
