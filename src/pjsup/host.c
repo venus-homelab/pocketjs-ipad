@@ -59,6 +59,14 @@ typedef struct {
   float ty;
 } CGAffineTransform;
 
+/* CATransform3D(4x4,仅用于给 cg_view 的层挂纵向镜像,省每帧 CPU 翻行) */
+typedef struct {
+  float m11, m12, m13, m14;
+  float m21, m22, m23, m24;
+  float m31, m32, m33, m34;
+  float m41, m42, m43, m44;
+} CATransform3D;
+
 typedef enum {
   POCKET_STATE_STARTING = 0,
   POCKET_STATE_RUNNING = 1,
@@ -976,15 +984,19 @@ static void write_capture(const uint8_t *pixels, size_t length) {
  *   呈现,与 CGImage 第0行对齐,实测结论)→ Phase⑥ 同款 CGImage 双缓冲 →
  *   EAGL layer 的 contents
  *   (跳过 presentRenderbuffer;层仍是 CAEAGLLayer,只是不走 GL 呈现通路)。
- * 字节序:kCGImageAlphaPremultipliedLast(1)|kCGImageByteOrder32Little(8192)
- *   —— RGBA 内存序,与 Phase⑥ "BGRA 内存 + PremultipliedFirst" 互为镜像;
- *   readback alpha 全 255(不透明),预乘恒等。
+ * 字节序(2026-12-06 设备实测纠错):kCGImageAlphaPremultipliedLast(1)
+ *   |kCGImageByteOrder32Big(16384)。CG 的 32bit 单元按组件序从 MSB 排,
+ *   Little=内存 byte0 装最末组件 —— PLL|32L 期望内存 [A,B,G,R],而 readback
+ *   是 [R,G,B,A],错配表现为偏黄+蒙纱(蓝→alpha、A→红)。Phase⑥ 自研 app 的
+ *   "BGRA 内存 + PremultipliedFirst|32Little" 是它手填缓冲的正确搭配,两套
+ *   内存序不可互套声明。readback alpha 全 255(不透明),预乘恒等。
  * 数据链已验证:capture 通道在 iPad4 回读出 2048×1536 RGBA,四角图案与屏幕四角
  *   对表定标(屏幕顶=GL第0行);readPixels 调用点与 capture 完全同状态。
  * 开关:旗标 /var/mobile/.pjsup-cg 存在即 CG 模式(每帧 access 检查,免重启切换)。
  * ================================================================== */
 #define PJS_CG_FLAG "/var/mobile/.pjsup-cg"
 static unsigned char *g_cg_pb[2];
+static size_t g_cg_pb_bytes;   /* 已分配缓冲的字节量(转屏换尺寸时重分配) */
 static int g_cg_cur;
 static int g_cg_alloc_failed;
 static int g_cg_visible;   /* CG 视图当前是否已显示(切换一次性) */
@@ -1083,10 +1095,19 @@ static int present_cg(void) {
   cg_diag_once();
   if (g_gl_width <= 0 || g_gl_height <= 0 || g_gl_width > 2048) return 0;
   bytes = (size_t)g_gl_width * (size_t)g_gl_height * 4U;
+  /* 转屏(对账重启)会换 drawable 尺寸:缓冲按字节量跟踪,变了就重分配,
+   * 否则回读按新尺寸写旧缓冲 = 越界(2026-12-06 竖屏收口后的必现路径) */
+  if (!g_cg_alloc_failed && g_cg_pb[0] != NULL && g_cg_pb_bytes != bytes) {
+    free(g_cg_pb[0]);
+    free(g_cg_pb[1]);
+    g_cg_pb[0] = NULL;
+    g_cg_pb[1] = NULL;
+  }
   if (!g_cg_pb[0] && !g_cg_alloc_failed) {
     g_cg_pb[0] = (unsigned char *)malloc(bytes);
     g_cg_pb[1] = (unsigned char *)malloc(bytes);
     if (!g_cg_pb[0] || !g_cg_pb[1]) { g_cg_alloc_failed = 1; return 0; }
+    g_cg_pb_bytes = bytes;
   }
   if (!g_cg_pb[0]) return 0;
 
@@ -1095,15 +1116,22 @@ static int present_cg(void) {
                  * CG 备用路径 ~0.5s/帧是 iPad4 readback 带宽所限,备用定位本就非竞速。 */
   /* GL_RGBA + GL_UNSIGNED_BYTE:ES 1.1 唯一必然允许的组合(与 capture 同) */
   glReadPixels(0, 0, (int32_t)g_gl_width, (int32_t)g_gl_height, 0x1908U, 0x1401U, pb);
-  if (!cg_want_noflip()) cg_flip_rows(pb, (unsigned long)g_gl_width * 4U, (long)g_gl_height);
-  if (cg_xmode() > 0) cg_pre_xform(pb);   /* 仅旗标开启,默认 0=不变换(可见基线) */
+  /* 行序:层 transform 已纵向镜像(launch_application),缓冲保持 GL 原序不再
+   * CPU 翻转(省 25MB/帧 memcpy)。cg_want_noflip 旗标语义改为"退回 CPU 翻行"
+   * (对照实验用,默认不翻)。 */
+  if (cg_want_noflip()) cg_flip_rows(pb, (unsigned long)g_gl_width * 4U, (long)g_gl_height);
+  if (cg_xmode() > 0) cg_pre_xform(pb);   /* 仅旗标开启,默认 1=不变换(可见基线) */
 
   if (!g_cg_cs) g_cg_cs = CGColorSpaceCreateDeviceRGB();
   if (!g_cg_cs) return 0;
   provider = CGDataProviderCreateWithData(NULL, pb, bytes, NULL);
   if (!provider) return 0;
   image = CGImageCreate(g_gl_width, g_gl_height, 8, 32, (unsigned long)g_gl_width * 4U,
-                        g_cg_cs, 1 | 8192 /* PremultipliedLast | 32Little(RGBA 内存序) */,
+                        g_cg_cs, 1 | 16384 /* PremultipliedLast | 32Big:组件序 R,G,B,A 从
+                        MSB 到 LSB,大端内存字节序即 [R,G,B,A] = glReadPixels 实际输出。
+                        2026-12-06 实测纠错:此前 32Little 的语义理解反了(CG 的 LE 单元
+                        byte0 装最末组件,PLL|32L 期望内存 [A,B,G,R]),屏幕表现 = 蓝被读成
+                        alpha(蒙纱/发暗)+ A(255)被读成红(偏黄),与用户描述分毫不差。 */,
                         provider, NULL, 0, 0);
   CGDataProviderRelease(provider);
   if (!image) return 0;
@@ -1117,6 +1145,10 @@ static int present_cg(void) {
   /* 贴 cg_view 的 layer:window layer 直接 contents 在设备上全黑(UIWindow 特殊合成),
    * 回退到 view layer(已知能显示),CA 的方向变换由 cg_pre_xform 在 CPU 侧抵消。 */
   layer = send_id(g_cg_view, "layer");
+  /* 提交图像给 CA:层 contents 会 retain image,随后释放我方引用即可。
+   * 2026-12-06 黑屏根因:此前 image 造完直接释放、从未 setContents —— 层上
+   * 根本没有内容,CG 模式必然全黑(非"调不通",是提交步骤缺失)。 */
+  send_void_object(layer, "setContents:", (id)image);
   CGImageRelease(image);
   /* 一次性取证:把提交给 CA 的图像(翻后)与层几何落盘,判定压扁发生在 CA 合成前/后 */
   if (!g_cg_alloc_failed && access("/var/mobile/.pjsup-cgdump", F_OK) == 0) {
@@ -1718,7 +1750,12 @@ static void launch_application(id self, id application) {
   /* CG 备用呈现载体:纯 UIView(其 layer 是普通 CALayer,contents 语义与 Phase⑥
    * PocketJSApp 实线路由一致;EAGL 层对 CGImage contents 的合成语义有坑,不直接用)。 */
   g_cg_view = send_id_rect(send_id(objc_getClass("UIView"), "alloc"), "initWithFrame:", frame);
-  if (g_cg_view != NULL) objc_retain(g_cg_view);   /* MRC: 显式持有,防 autorelease 回收 */
+  if (g_cg_view != NULL) {
+    objc_retain(g_cg_view);   /* MRC: 显式持有,防 autorelease 回收 */
+    /* CG 备用视图只负责显示:关闭交互,让触摸穿透到下层 EAGL 视图
+     * (2026-12-06 实测:不关则 CG 模式整层吞触摸,列表点不动)。 */
+    send_void_bool(g_cg_view, "setUserInteractionEnabled:", NO);
+  }
 
   if (g_window == NULL || g_view == NULL) {
     g_state = POCKET_STATE_FAILED;
@@ -1759,6 +1796,17 @@ static void launch_application(id self, id application) {
       send_void_object(cl0, "setContentsGravity:", (id)send_id_string(cl0, "stringGravityResize"));
       send_void_float(cl0, "setContentsScale:", (float)POCKET_RASTER_DENSITY);
       send_void_float(cl0, "setRasterizationScale:", (float)POCKET_RASTER_DENSITY);
+      /* 行序翻转交给合成器:readback 是 GL 底行优先,此前每帧 CPU 翻 25MB。
+       * 层 transform 纵向镜像(anchor 居中,frame 不变)等价且零 CPU 成本。 */
+      {
+        CATransform3D flipv;
+        flipv.m11 = 1.0f;  flipv.m12 = 0.0f;   flipv.m13 = 0.0f; flipv.m14 = 0.0f;
+        flipv.m21 = 0.0f;  flipv.m22 = -1.0f;  flipv.m23 = 0.0f; flipv.m24 = 0.0f;
+        flipv.m31 = 0.0f;  flipv.m32 = 0.0f;   flipv.m33 = 1.0f; flipv.m34 = 0.0f;
+        flipv.m41 = 0.0f;  flipv.m42 = 0.0f;   flipv.m43 = 0.0f; flipv.m44 = 1.0f;
+        ((void (*)(id, SEL, CATransform3D))objc_msgSend)(
+          cl0, sel_registerName("setTransform:"), flipv);
+      }
     }
   }
   { /* 不透明黑底:CG 模式遮住下层 EAGL 内容,防闪 */
