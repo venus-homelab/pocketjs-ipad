@@ -15,6 +15,10 @@
 > (`@pocketjs/framework` 与其 Rust flexbox 引擎均未使用，QuickJS/SolidJS/pocketcore
 > 均为本仓自建)。相同的是架构思想——"QuickJS 客人 + Rust 核算力"；找官方运行时请移步
 > pocket-nexus/pocketjs。
+>
+> **Phase⑦ 起，关系升级为真移植**：官方 Rust 引擎 + QuickJS guest + GLES1 管线已
+> 交叉编译上 armv7s，官方 C host fork 出 iPad4 版([docs/phase7-report.md](docs/phase7-report.md))。
+> 自研栈(Phase①-⑥，main 分支)保留并存——同一台设备上两个 app，互不影响。
 
 ## 历程：移植验证 → 自研
 
@@ -23,8 +27,9 @@
 | Phase① | **移植可行性验证**：UIKit app 初卡 scene 握手——Phase① 一度归因"未正规安装"，Phase⑤ 差异解剖(NewTerm/Filza vs PocketGL)后才锁定真根因 = **entitlements 三件套缺失**(裸 `ldid -S` 只签无权益)，补齐即活；同期 IOMobileFramebuffer 直显打通"能画像素"的物理通路 |
 | Phase② | **分界点**：官方组件零引入，改为自建两大件——QuickJS 官方源码交叉编译上 armv7s + pocketcore 自研 crate |
 | Phase③-⑥ | 全自研生长：触摸/60fps/SolidJS 组件树 → 独立 app(entitlements 三件套)→ 竖屏旋转/deb 打包/half-res 59fps |
+| Phase⑦ | **官方引擎真移植**(本分支)：官方 Rust 引擎/QuickJS guest/GLES1 交叉编译上 armv7s，C host fork 出 iPad4 版，真 .pkb 内嵌 Mach-O 上屏，横屏 60fps + deb 打包 |
 
-即：**血统上官方的移植项目，实现上从 Phase② 起是自研重写**。
+即：**血统上官方的移植项目，实现上从 Phase② 起是自研重写；Phase⑦ 起回到官方代码本体**。
 
 ## 成果一览
 
@@ -39,6 +44,19 @@
 | deb 打包(dpkg -i 安装验证) | ✅ |
 
 性能(同界面 A/B)：全分辨率 27.4fps(present 25ms/帧)→ half-res **59.2fps(present 5.2ms/帧)**。
+
+**Phase⑦ 官方引擎移植(本分支)**：
+
+| 能力 | 状态 |
+|---|---|
+| 官方 Rust 引擎(taffy flexbox + GLES1 固定管线)交叉编译 armv7s(`-Z build-std`) | ✅ |
+| 官方 C host 的 iPad4 fork:内嵌 boot(getsectiondata)+ iOS 10 rootViewController + 横屏呈现 | ✅ |
+| 真 .pkb(官方 apps/clear,bun 链产出)内嵌 `__DATA` section 上屏 | ✅ |
+| 横屏 60fps 自绘 UI + 触摸 + 自绘键盘(displaylink 60Hz,frame_us≈0.7ms) | ✅ |
+| deb 打包(dpkg -i 安装验证,com.pocketjs.pjsup 1.0) | ✅ |
+| 部署身份自证(BUILD_TAG 注入二进制)+ status/抓帧自检 | ✅ |
+| 竖屏 | 暂缓(tag `phase7-portrait-wip`,后续继续) |
+| CG 备用呈现 | 封存 |
 
 ## 架构
 
@@ -62,17 +80,29 @@
 - **旋转自绘**：`UIDevice` 轮询朝向 → 虚拟空间 UW×VH 交换 → 每个原语过 `tRect`(零分配出参)，触摸 `invPt` 逆变换
 - **字形**：5×7 位图字体，half-res 下箱式降采样到 `round(5sc/Si)`(保持 5:6 字宽比,箱均自带抗锯齿)，缓存 key 含颜色/旋转/尺度
 
+**Phase⑦ 官方引擎线**(细节见 [docs/phase7-report.md](docs/phase7-report.md))：
+`.pkb`(js+pak 两节)经 ld64 `-sectcreate` 内嵌 `__DATA` → 启动 `getsectiondata`
+读出直接 boot 引擎 → QuickJS guest + Rust taffy DrawList → GLES1 固定管线直绘
+CAEAGLLayer(2048×1536 @2x,横屏窗口直取 `UIScreen.bounds`,不做手动转置);
+触摸复用 UIView 事件环。JS/布局/渲染全部官方代码,我方只在 host 适配层。
+
 ## 目录
 
 ```
-src/pocketjs-app.c        app 主体(ObjC runtime 直调 + CoreGraphics + QuickJS 绑定)
-solid-host/solid-app.js   UI(SolidJS 反应式 + 自绘旋转)
-rust/pocketcore/          Rust no_std 静态库(armv7s): counter/版本串/LCG
+src/pocketjs-app.c        app 主体(ObjC runtime 直调 + CoreGraphics + QuickJS 绑定)〔自研线〕
+solid-host/solid-app.js   UI(SolidJS 反应式 + 自绘旋转)〔自研线〕
+rust/pocketcore/          Rust no_std 静态库(armv7s): counter/版本串/LCG〔自研线〕
 scripts/build-*.sh        构建(pjsapp/pjsdeb/deploy)+ build-qjs.sh(QuickJS 交叉编译)
 pkg/                      deb 载荷(ent.plist/Info.plist/图标)与 DEBIAN 控制脚本
-docs/                     Phase①-⑥ 完整工程报告(含全部踩坑取证)
+docs/                     Phase①-⑦ 完整工程报告(含全部踩坑取证)
 demo/                     JS bundle 构建产物
 thirdparty/quickjs/       QuickJS 构建脚本与 armv7s 目标文件
+
+src/pjsup/                官方 ipodtouch4/host.c 的 iPad4 fork + runtime 包装 + 内嵌载荷〔Phase⑦〕
+upstream-spike/           官方引擎 armv7s 编译/链接/.pkb/bun 链证据链(engine-fork.patch)〔Phase⑦〕
+scripts/build-pjsup.sh    Phase⑦ 构建(fork host + 官方 TU + 载荷内嵌 + ld64)
+scripts/build-pjsupdeb.sh Phase⑦ deb 打包(镜像 build-pjsdeb 语义)
+pkg/up-app/ pkg/up-deb/   Phase⑦ app 载荷(横屏锁 Info.plist)与 DEBIAN 模板
 ```
 
 ## 构建
@@ -91,6 +121,10 @@ cd rust/pocketcore && cargo +nightly build --release --target armv7s-apple-ios -
 sh scripts/build-pjsapp.sh                          # app 二进制(符号自检)
 node scripts/build-solid.js                         # esbuild JS bundle
 sh scripts/build-pjsdeb.sh 1.1                      # deb
+
+# Phase⑦ 官方引擎线(前置:按 upstream-spike/ 各 README 编出引擎 staticlib 与 .pkb)
+sh scripts/build-pjsup.sh                           # dist/PocketJSUp(自检:关键符号/未解析表)
+sh scripts/build-pjsupdeb.sh 1.0                    # dist/pjsup_1.0_iphoneos-arm.deb
 ```
 
 ## 部署
@@ -98,7 +132,12 @@ sh scripts/build-pjsdeb.sh 1.1                      # deb
 ```sh
 sh scripts/deploy-pjsapp.sh        # 手动部署: 产物非空校验 → 传输 → sudo cp → ldid -S<ent.plist> → 断言
 # 或 deb: sudo dpkg -i pocketjs_1.1_iphoneos-arm.deb
+# Phase⑦: sudo dpkg -i pjsup_1.0_iphoneos-arm.deb(postinst 自动重签/属主/uicache 兜底)
 ```
+
+**部署身份核验纪律**：构建时 BUILD_TAG 指纹注入二进制，部署后必须对照设备侧标签与
+status 的 build_id——两轮"改了没生效"都是陈旧产物假绿(注释截断命令、`| tee` 吞
+退出码)，标签对不上就是没部署上(见 phase7 报告)。
 
 **部署三件套**(未签名 exec 会被内核静默 SIGKILL,无崩溃报告)：
 `chmod 755 && chown mobile:mobile && ldid -S<ent.plist>`。
@@ -110,9 +149,9 @@ sh scripts/deploy-pjsapp.sh        # 手动部署: 产物非空校验 → 传输
 
 ## 对上游的改动(可审计)
 
-只碰过 QuickJS 一处(其余全部自研)；与官方 PocketJS(pocket-nexus)的关系是
-**零代码共用的移植参照**——Phase① 参考其 `programs/ipodtouch4/host.c` 的 C host
-手法，未引入其任何代码/依赖：
+**Phase①-⑥(自研线，main 分支)**：与官方 PocketJS(pocket-nexus)零代码共用，
+仅 Phase① 参考其 `programs/ipodtouch4/host.c` 的 C host 手法。自研线只碰过
+QuickJS 一处：
 
 | 上游 | 改动 | 说明 |
 |---|---|---|
@@ -120,7 +159,17 @@ sh scripts/deploy-pjsapp.sh        # 手动部署: 产物非空校验 → 传输
 | QuickJS | `-DCONFIG_VERSION='"2025-04-26"'` | 编译定义(嵌套引号,防 shell 展平) |
 | 精简 iOS SDK | `stub/crt_externs.h` 两行 shim | 上游 quickjs-libc.c include 的头 SDK 没有 |
 
-SolidJS / esbuild / pocketcore(自研 crated)零改动。
+SolidJS / esbuild / pocketcore(自研 crate)零改动。
+
+**Phase⑦(官方引擎移植，本分支)**：直接使用官方代码，我方新增/改动如下——
+
+| 上游 | 我方新增/改动 | 说明 |
+|---|---|---|
+| `programs/native/runtime`(Rust) | `engine-fork.patch`(58 行)：HEAP_LIMIT 128MB→16MB + 诊断钩子 | `-Z build-std` 交叉编译 armv7s(target json:`llvm-target armv7s-apple-ios`,`cpu swift`) |
+| `programs/ipodtouch4/host.c` | fork 成 `src/pjsup/host.c` | getsectiondata 内嵌 boot / iOS 10 rootViewController / 横屏呈现(窗口取 UIScreen.bounds)/ status+抓帧自检 |
+| `hosts/` | 新增 `ipad4-dev` 档案 + 注册 | 逻辑 1024×768@2x、cadence 60 |
+| `apps/clear` | 新增 `pocket.ipad4.host.config.ts` | viewport 固定到 iPad4 档案 |
+| QuickJS(官方便携谱系) | 本线零改动 | guest 由官方引擎装载 |
 
 ## 文档
 
@@ -132,6 +181,7 @@ SolidJS / esbuild / pocketcore(自研 crated)零改动。
 | [docs/phase4-report.md](docs/phase4-report.md) | 显示管线下探五轮探针；闪屏根因 |
 | [docs/phase5-report.md](docs/phase5-report.md) | 独立 App 形态；**像素格式终审 PremultipliedFirst\|32Little** |
 | [docs/phase6-report.md](docs/phase6-report.md) | Rust 接入/竖屏旋转/deb 打包/**half-res 27→59fps 收官** |
+| [docs/phase7-report.md](docs/phase7-report.md) | 官方引擎移植：boot 两修复/真 .pkb 上屏/横屏修复(呈现层根因)/构建二次中毒/deb 打包 |
 
 ## 参考
 

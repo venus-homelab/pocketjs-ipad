@@ -66,13 +66,77 @@ failed` 是通用兜底,真实原因在两层之外;两侧字节 dump(C 视角 v
    create 失败点编号 -1201..-1208)——**当前 host 已不再调用,留作下次 boot 排障的
    现成设施**;不需要时整块删除即可。
 
-## 当前状态与下一步
+## 真 .pkb 上屏(红矩形 → 官方 demo 级)
 
-- 设备：PocketJSUp.app 运行中(state=running/gles1/red rect),PocketJSApp(自研栈)
-  同在,两者互不影响。
-- 下一步候选(按性价比):
-  1. 把红矩形 guest 换成官方 framework 产出的真 .pkb(走 forks 的 mkpkb.py 等价写入,
-     或后续在 macOS 上跑 bun 官方链)——UI 表现力从“一个矩形”到“官方 demo 级”。
-  2. 呈现尾二选一:继续用官方 GLES1(现状,已通)或接我方 CoreGraphics 影子缓冲
-     (half-res 59fps 的既有资产,对 2048×1536 全分辨率更稳)。
-  3. 引擎/官方 C 源全量 vendor 进仓(当前仍引用只读 clone 的 include 与 4 个 .c)。
+- bun 官方链在 Linux 宿主跑通(bun 1.4.5;`bun install --frozen-lockfile
+  --network-concurrency 1`——代理网络下默认并发必挂)。`bun tools/pocket.ts compile
+  --config apps/clear/pocket.ipad4.host.config.ts --target ipad4-dev` 产出
+  clear-ipad4.pkb(~1.7MB)。证据链存 `upstream-spike/framework/`(logs 01-09 +
+  run-compile.sh + README;三道门:hosts 清单、viewport 档案、project-root 的 ESNext lib)。
+- .pkb 的 js/pak 两节剥出,经 ld64 `-sectcreate` 内嵌进 Mach-O `__DATA` 的
+  `__pocket_js`/`__pocket_pk`,host 启动时 `getsectiondata` 读出直接
+  `pocket_qjs_program_boot`——单文件 app,无外挂载荷。构建默认即真载荷
+  (`PJSUP_JS`/`PJSUP_PAK` 可换四角诊断 guest)。
+- 对官方仓库的载体新增(只读 clone 内):`hosts/ipad4-dev/pocket.host.json` 档案
+  (逻辑 1024×768@2x、cadence 60)+ hosts 注册 + `apps/clear/pocket.ipad4.host.config.ts`。
+
+## 呈现层:竖屏暂缓 + 横屏修复
+
+**竖屏(暂缓,进度存 tag `phase7-portrait-wip`,后续继续)**:窗口换位 × 视图转置 ×
+逻辑交换等约 7 组组合均失败——drawable 0×0、aspect-fit 裁到 768×601、双重旋转、
+旋转坐标触摸偏移各有实锤记录。已得结论:iOS 8+ 界面方向语义下竖屏需要的是另一套
+viewport 切换方案,不是几何补偿;从 tag 继续。
+
+**CG 备用呈现(封存)**:纯 UIView `layer.contents` 路线打通到能上屏,但 readback
+黑屏未解(逐一实证过:藏 EAGL 丢上下文、去 glFinish 停 tick、逐帧 setHidden 停
+display link、UIWindow layer contents 黑、默认 gravity aspect-fit 裁切)。GL 主路径
+已稳,备用线不再投入。
+
+**横屏修复(2026-12-06,一轮修复)**:
+
+- 症状:横持启动内容歪 + 自绘键盘缺一块。
+- 取证链:抓帧自检(`touch $D/pocketjs.capture` → `frame.rgba`)取 GL 光栅 →
+  像素统计 row_std/col_std=9.5(**横排正常,引擎画对了**)+ 目视复核(11 行列表、
+  右侧数字栏、无旋转、无拉伸)→ "歪"必在呈现层。
+- 根因:上游 host 沿用 iPod4/iOS 6 语义——竖形窗口(768×1024)+ 视图手动
+  quarter-turn。iOS 6 的 `UIScreen.bounds` 恒报竖屏、由系统转窗口,该方案成立;
+  **iOS 8+ 起 bounds 跟随界面方向**,横屏锁 Info.plist 启动即 1024×768,竖形窗口 +
+  手动转置与界面方向叠加 = 双重旋转。此前"横持稳启正常"的历史结论,最可能是当时
+  界面尚在竖屏、竖形窗口恰好满屏、手动转置被物理横持抵消(历史结论不可靠的又一实例)。
+- 修:landscape 时窗口 frame 直取 `mainScreen.bounds`,视图不转
+  (frame = 窗口 bounds = 逻辑 1024×768);触摸、boot 视口、drawable 链路零改动。
+- 键盘"缺一块"同源:键盘是画面内容(`bottom-0` 锚定,KB_H=190pt),被坏呈现转出
+  可视区,随呈现修复一并完整。
+- 已知留白:列表 11 行 × 62pt(设计常量,参考机 320×480)不足 768pt 视口,底部
+  ~172px 露清屏黑——行外无背景的 app 设计行为,非 bug;修法(app JS 根补全屏背景)
+  留待 app 侧。
+
+## 构建链二次中毒与根治(第二轮"改了没生效")
+
+bc0ba36 修掉了"clang 续行中间插 `#` 注释截断命令";本轮实证毒的另一半:
+**`2>&1 | tee log` 把 tee 的 0 退出码喂给 `set -e`**——clang 报错(runtime.o 未
+生成)、ld `file not found` 全被吞,脚本一路跑到自检,对十几分钟前的旧产物跑出
+"4/4 全绿"。部署后靠 BUILD_TAG 核验(设备侧标签 ≠ 本次运行)当场识破,未误判
+"修复无效"。根治:build-pjsup.sh 全部编译/链接步改 `runlog`(日志落盘,失败
+cat+exit,成功也 cat,输出不滤);构建调用侧不再用管道吃退出码。
+
+## deb 打包与安装验证
+
+- `pkg/up-deb/`(DEBIAN control/postinst)+ `scripts/build-pjsupdeb.sh`,语义逐条
+  镜像 Phase⑥ `build-pjsdeb.sh`(fakeroot 钉属主 uid501/gid80、control.tar 顶层
+  `./control ./postinst`、data.tar `--no-recursion`)。
+- postinst:重钉属主 → `ldid -S<ent.plist>` 重签(裸 `-S` 丢三件套)→ killall →
+  `timeout 8 uicache`(此设备 uicache 必挂,兜底)。
+- `dpkg -i` 实测:install ok installed;装后标签/属主/entitlements/方向锁四项核验
+  全过。deb = 新 inode + rename,天然免"cp 覆盖已签名字需重签"的坑。
+
+## 当前状态
+
+- 设备:`/Applications/PocketJSUp.app`(com.pocketjs.pjsup 1.0,deb 安装),横屏
+  正常运行:官方引擎(gles1 + displaylink 60Hz,frame_us≈0.7ms)+ 官方 apps/clear
+  guest,触摸/列表/自绘键盘全通。PocketJSApp(自研栈,main 线)同在,互不影响。
+- 自检设施:`$D/pocketjs.status`(build_id/几何/触摸计数)+ 抓帧
+  capture→frame.rgba;二进制 BUILD_TAG = 部署身份铁证。
+- 待办:竖屏适配(暂缓,从 tag `phase7-portrait-wip` 继续);引擎/官方 C 源全量
+  vendor 进仓(当前仍引用只读 clone 的 include 与 .c);CG 备用呈现(封存);
+  列表底部留白(app 侧)。
