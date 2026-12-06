@@ -12,7 +12,7 @@ export LD_LIBRARY_PATH="$IOS_TOOL/x-libdispatch/lib:$IOS_TOOL/x-tapi/lib"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/src/pocketjs-app.c"
 OUT="$ROOT/dist/PocketJSApp"
-QJS_OBJ="${QJS_OBJ:-$HOME/homelab/tmp/qjs/obj-armv7s}"
+QJS_OBJ="${QJS_OBJ:-$HOME/homelab/pocketjs-ipad/thirdparty/quickjs/obj-armv7s}"
 RUST_A="$ROOT/rust/pocketcore/target/armv7s-apple-ios/release/libpocketcore.a"
 mkdir -p "$(dirname "$OUT")"
 
