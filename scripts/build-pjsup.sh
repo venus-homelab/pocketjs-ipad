@@ -46,14 +46,22 @@ clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC \
 clang $CFLAGS $INC -Wno-cast-function-type-mismatch -isystem $QJS_SRC -DPOCKET_QJS_BELLARD \
   -c $CLONE/engine/guest-quickjs/src/guest.c -o $OBJ/pocket_guest_quickjs.o 2>&1 | tee $LOGS/05-guest.log
 
-echo "[3/5] 内嵌载荷:app.js(+NUL) / app.pak → __DATA,__pocket_js / __pocket_pak"
+echo "[3/5] 内嵌载荷:官方 framework guest JS(+NUL) / pak → __DATA,__pocket_js / __pocket_pak"
+# 载荷:默认官方 framework 真 .pkb 剥出的两节(app.real.js/app.real.pak,
+# 由 bun tools/pocket.ts compile --target ipad4-dev 产出,见 upstream-spike/framework/);
+# PJSUP_JS/PJSUP_PAK 可覆盖(诊断图案用 app.js/app.pak)。
+JS_SRC="${PJSUP_JS:-$ROOT/src/pjsup/app.real.js}"
+PAK_SRC="${PJSUP_PAK:-$ROOT/src/pjsup/app.real.pak}"
+test -s "$JS_SRC" || { echo "FATAL: JS 载荷缺失: $JS_SRC"; exit 1; }
+test -s "$PAK_SRC" || { echo "FATAL: PAK 载荷缺失: $PAK_SRC"; exit 1; }
 python3 -c "
 import pathlib
-js = pathlib.Path('$ROOT/src/pjsup/app.js').read_bytes()
-if js.endswith(b'\0'): js = js[:-1]
+js = pathlib.Path('$JS_SRC').read_bytes()
+if js.endswith(b'\0'): js = js[:-1]      # host.c 会再剥一次尾 NUL,这里保证单 NUL
 pathlib.Path('$OBJ/app.js.bin').write_bytes(js + b'\0')
 "
-cp $ROOT/src/pjsup/app.pak $OBJ/app.pak
+cp "$PAK_SRC" $OBJ/app.pak
+ls -l $OBJ/app.js.bin $OBJ/app.pak
 
 echo "[4/5] link(ld64 + OpenGLES + 两个 sectcreate)"
 $LD64 -arch armv7s -platform_version ios 10.3 10.3 -e _main -undefined dynamic_lookup \

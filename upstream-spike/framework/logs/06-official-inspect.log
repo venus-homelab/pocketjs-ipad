@@ -1,0 +1,6 @@
+/home/hesper/ios-armv7-builder/tmp/pjs-framework/clear-ipad4.pkb: 1722872B, binding generation 12, payload hash 9494ed5a21db281f — dev.pocket-nexus.clear "Pocket Clear"
+  host contract sha256:7eddb20e8e7d63f0df6d83b1e263084d682a60aa1b518c964d72a98c0d73bd4f
+  identity       50B
+  plan           1224B
+  js             478380B
+  pak            1243056B

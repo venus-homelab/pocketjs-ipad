@@ -1,0 +1,5 @@
+=== bun version: 1.4.5 ===
+=== config: /home/hesper/ios-armv7-builder/tmp/pjs-upstream/apps/clear/pocket.host.config.ts
+=== target: ipad4-dev  output: /home/hesper/ios-armv7-builder/tmp/pjs-framework/clear-ipad4.pkb
+PocketJS: /home/hesper/ios-armv7-builder/tmp/pjs-upstream/apps/clear/pocket.host.config.ts does not list host ipad4-dev; choose symbian-e7-dev, ipodtouch4-dev
+EXIT=1
