@@ -53,9 +53,9 @@
 | 官方 C host 的 iPad4 fork:内嵌 boot(getsectiondata)+ iOS 10 rootViewController + 横屏呈现 | ✅ |
 | 真 .pkb(官方 apps/clear,bun 链产出)内嵌 `__DATA` section 上屏 | ✅ |
 | 横屏 60fps 自绘 UI + 触摸 + 自绘键盘(displaylink 60Hz,frame_us≈0.7ms) | ✅ |
-| deb 打包(dpkg -i 安装验证,com.pocketjs.pjsup 1.0) | ✅ |
+| 竖屏(启动方向感知 boot + 转屏引擎重启,`g_view.bounds` 对账) | ✅ |
+| deb 打包(dpkg -i 安装/升级验证,com.pocketjs.pjsup 1.1) | ✅ |
 | 部署身份自证(BUILD_TAG 注入二进制)+ status/抓帧自检 | ✅ |
-| 竖屏 | 暂缓(tag `phase7-portrait-wip`,后续继续) |
 | CG 备用呈现 | 封存 |
 
 ## 架构

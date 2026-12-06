@@ -80,12 +80,28 @@ failed` 是通用兜底,真实原因在两层之外;两侧字节 dump(C 视角 v
 - 对官方仓库的载体新增(只读 clone 内):`hosts/ipad4-dev/pocket.host.json` 档案
   (逻辑 1024×768@2x、cadence 60)+ hosts 注册 + `apps/clear/pocket.ipad4.host.config.ts`。
 
-## 呈现层:竖屏暂缓 + 横屏修复
+## 呈现层:横屏修复 + 竖屏收口
 
-**竖屏(暂缓,进度存 tag `phase7-portrait-wip`,后续继续)**:窗口换位 × 视图转置 ×
-逻辑交换等约 7 组组合均失败——drawable 0×0、aspect-fit 裁到 768×601、双重旋转、
-旋转坐标触摸偏移各有实锤记录。已得结论:iOS 8+ 界面方向语义下竖屏需要的是另一套
-viewport 切换方案,不是几何补偿;从 tag 继续。
+**竖屏(已收口,2026-12-06)**:前期 7 组几何补偿组合全灭的教训成立——正解不是
+补偿,是"启动方向感知 + 转屏重启引擎":
+
+- 窗口/视图恒取 `UIScreen.bounds`;逻辑视口按其形状推导(guest 计划与 host 档案
+  均声明 [1024,768]/[768,1024] 双视口,boot 哪个都合法);
+- rootVC 子类 shouldAutorotate=YES + 全向 mask,旋转走 legacy will/didRotate
+  → `reconcile_viewport()`;
+- **对账信号 = `g_view.bounds`**(系统旋转重排根视图,它是界面方向真值);
+  `UIScreen.bounds` 实测不可信——设备不动时持续报上一界面形状,竖持直启按它建窗
+  必黑(两轮状态铁证:state=failed / "Required Retina OpenGL ES drawable is
+  unavailable" / guest_frames=0 / boot_logical 恒 1024x768);
+- 对账动作 = 窗口/视图 setFrame 到视图真值 + 引擎按新视口整体重启(guest 的
+  SCREEN_W/H 在 import 期读死,热 resize 救不了布局;黑场 <1s,guest 状态回种子);
+- **boot 前也要对账**(STARTING 态每 tick):系统在首帧前就可能重排根视图,不
+  对齐则 drawable 按旧几何分配,Retina 尺寸校验当场死;
+- 实测:竖持直启 / 横持直启 / 运行中转屏三条路全通;boot_logical 与 drawable 随
+  方向 768x1024↔1024x768、1536x2048↔2048x1536 正确换形;触摸随 g_content_frame
+  同步无偏移;60fps 不掉。
+- 已知边界:同形互换(横左↔横右/竖上↔竖下)不重启(w/h 未变,180° 反转内容
+  倒置留待后续);转屏重启丢 guest 运行态(列表回种子数据)。
 
 **CG 备用呈现(封存)**:纯 UIView `layer.contents` 路线打通到能上屏,但 readback
 黑屏未解(逐一实证过:藏 EAGL 丢上下文、去 glFinish 停 tick、逐帧 setHidden 停
@@ -132,11 +148,11 @@ cat+exit,成功也 cat,输出不滤);构建调用侧不再用管道吃退出码�
 
 ## 当前状态
 
-- 设备:`/Applications/PocketJSUp.app`(com.pocketjs.pjsup 1.0,deb 安装),横屏
-  正常运行:官方引擎(gles1 + displaylink 60Hz,frame_us≈0.7ms)+ 官方 apps/clear
-  guest,触摸/列表/自绘键盘全通。PocketJSApp(自研栈,main 线)同在,互不影响。
-- 自检设施:`$D/pocketjs.status`(build_id/几何/触摸计数)+ 抓帧
+- 设备:`/Applications/PocketJSUp.app`(com.pocketjs.pjsup 1.1,deb 安装),横竖屏
+  双向正常运行:官方引擎(gles1 + displaylink 60Hz,frame_us≈0.7ms)+ 官方
+  apps/clear guest,触摸/列表/自绘键盘全通。PocketJSApp(自研栈,main 线)同在,
+  互不影响。
+- 自检设施:`$D/pocketjs.status`(build_id/boot_logical/几何/触摸计数)+ 抓帧
   capture→frame.rgba;二进制 BUILD_TAG = 部署身份铁证。
-- 待办:竖屏适配(暂缓,从 tag `phase7-portrait-wip` 继续);引擎/官方 C 源全量
-  vendor 进仓(当前仍引用只读 clone 的 include 与 .c);CG 备用呈现(封存);
-  列表底部留白(app 侧)。
+- 待办:CoreGraphics 呈现模式(队列②);引擎/官方 C 源全量 vendor 进仓(队列③,
+  当前仍引用只读 clone 的 include 与 .c);列表底部留白(app 侧)。
