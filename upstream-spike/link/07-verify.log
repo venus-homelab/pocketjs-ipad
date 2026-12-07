@@ -1,5 +1,0 @@
-/home/hesper/ios-armv7-builder/tmp/pjs-link/PocketJS-armv7s: Mach-O armv7s executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|PIE>
-  FileType: Executable (0x2)
-4
-undefined total: 170(应全为 libSystem/libobjc/框架/dyld_stub_binder)
-0

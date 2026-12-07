@@ -1,1 +1,0 @@
-/home/hesper/ios-armv7-builder/tmp/pjs-link/PocketJS-armv7s: Mach-O armv7s executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|PIE>
